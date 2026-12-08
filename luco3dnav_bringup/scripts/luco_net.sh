@@ -12,7 +12,9 @@ _luco_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 export LUCO_ROBOT_IP=${LUCO_ROBOT_IP:-192.168.0.68}
 export LUCO_PC_IP=${LUCO_PC_IP:-192.168.0.111}
-export ROS_DOMAIN_ID=${LUCO_DOMAIN_ID:-46}
+export LUCO_MAC_IP=${LUCO_MAC_IP:-192.168.0.119}   # 맥북 (맥은 ~/.zshrc 의 luco_net 사용)
+# 로봇 ~/.bashrc 기본 도메인(79)과 같게. 다른 도메인을 쓰려면 LUCO_DOMAIN_ID=.. 를 먼저 export
+export ROS_DOMAIN_ID=${LUCO_DOMAIN_ID:-79}
 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 unset ROS_LOCALHOST_ONLY ROS_AUTOMATIC_DISCOVERY_RANGE
 
@@ -31,5 +33,5 @@ fi
 _luco_xml=$_luco_dir/../config/dds/cyclonedds_luco.xml
 export CYCLONEDDS_URI=file://$(realpath "$_luco_xml")
 
-echo "[luco_net] ${_luco_role} ${LUCO_SELF_IP} | 도메인 ${ROS_DOMAIN_ID} | 피어 로봇 ${LUCO_ROBOT_IP}, PC ${LUCO_PC_IP}"
+echo "[luco_net] ${_luco_role} ${LUCO_SELF_IP} | 도메인 ${ROS_DOMAIN_ID} | 피어 로봇 ${LUCO_ROBOT_IP}, PC ${LUCO_PC_IP}, 맥 ${LUCO_MAC_IP}"
 unset _luco_dir _luco_xml _luco_role

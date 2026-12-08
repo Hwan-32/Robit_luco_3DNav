@@ -15,6 +15,7 @@
         <Peer address="127.0.0.1"/>
         <Peer address="${LUCO_ROBOT_IP}"/>
         <Peer address="${LUCO_PC_IP}"/>
+        <Peer address="${LUCO_MAC_IP}"/>
       </Peers>
       <!-- 한 PC에서 띄우는 ROS 노드(프로세스) 수보다 넉넉하게 -->
       <MaxAutoParticipantIndex>120</MaxAutoParticipantIndex>
