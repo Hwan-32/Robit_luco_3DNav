@@ -3,11 +3,14 @@
 
   mission.launch.py 가 띄움. 따로:  ros2 run luco3dnav_navigation mission.py --ros-args -p goals_file:=<yaml>
 
-1. (wait_start:=true 면) /mission/start (std_srvs/Trigger) 호출을 기다림. 기본은 켜자마자 시작.
+1. (wait_start:=true 면) /mission/start (std_srvs/Trigger) 호출을 기다림. 끝나거나 취소된 뒤 다시 호출하면 처음부터 다시.
+   한 단계만: /mission/step/precheck (2번만), /mission/step/nav_to_zone (3번만, 점검이 안 끝났으면 바로 실패).
+   기본(wait_start:=false)은 켜자마자 한 번 시작.
 2. /localizer/relocalize_check 가 valid 가 될 때까지 기다림 (global_localize 가 시작 위치를 찾고 localizer 가 수렴).
 3. Nav2 /navigate_to_pose 로 goals_file 의 목표를 순서대로 보냄. 실패하면 goal_retries 번 다시.
 4. 진행 상황은 /mission/status (std_msgs/String, 마지막 값 유지) 로 냄:
      waiting_start -> localizing -> waiting_nav -> navigating <i>/<n> <이름> -> succeeded | failed: <이유>
+     한 단계만 실행했으면 succeeded <단계> (예: succeeded PRECHECK)
    /mission/cancel (std_srvs/Trigger) 로 중간에 멈춤 (현재 목표 취소).
 
 goals_file 형식 (map 좌표, 기준 지도가 바뀌면 다시 잡아야 함):
@@ -15,6 +18,7 @@ goals_file 형식 (map 좌표, 기준 지도가 바뀌면 다시 잡아야 함):
     - {name: door, x: 1.0, y: 2.0, yaw_deg: 90}
 """
 import math
+import threading
 import time
 
 import rclpy
@@ -60,10 +64,15 @@ class Mission(Node):
         cb = ReentrantCallbackGroup()
         self.status_pub = self.create_publisher(
             String, '/mission/status', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self.started = not self.wait_start
+        self.steps = {'PRECHECK': self.precheck, 'NAV_TO_ZONE': self.nav_to_zone}    # 실행 순서대로
+        self.request = None             # 실행할(실행 중인) 단계 이름 목록
+        self.lock = threading.Lock()
         self.cancelled = False
         self.goal_handle = None
-        self.create_service(Trigger, '/mission/start', self.on_start, callback_group=cb)
+        if self.wait_start:
+            self.add_start('/mission/start', list(self.steps), cb)
+            for name in self.steps:
+                self.add_start(f'/mission/step/{name.lower()}', [name], cb)
         self.create_service(Trigger, '/mission/cancel', self.on_cancel, callback_group=cb)
         from interface.srv import IsValid
         self.IsValid = IsValid
@@ -84,11 +93,16 @@ class Mission(Node):
         else:
             self.get_logger().info(s)
 
-    def on_start(self, req, res):
-        res.success = not self.started
-        res.message = '시작' if res.success else '이미 시작됨'
-        self.started = True
-        return res
+    def add_start(self, service, names, cb):
+        def on_start(req, res):
+            with self.lock:
+                res.success = self.request is None
+                if res.success:
+                    self.cancelled = False      # 대기 중에 들어온 취소는 다음 출발에 영향 없음
+                    self.request = names
+            res.message = ('시작: ' + ' -> '.join(names)) if res.success else '이미 실행 중'
+            return res
+        self.create_service(Trigger, service, on_start, callback_group=cb)
 
     def on_cancel(self, req, res):
         self.cancelled = True
@@ -163,34 +177,65 @@ class Mission(Node):
         return {GoalStatus.STATUS_CANCELED: '취소됨', GoalStatus.STATUS_ABORTED: 'Nav2 실패(aborted)'}.get(
             st, f'상태 {st}')
 
-    def run(self):
-        if not self.started:
-            self.status('waiting_start')
-            while rclpy.ok() and not self.started:
-                time.sleep(0.1)
+    def ready_error(self):
+        """주행 직전 확인: 위치추정과 Nav2 가 지금 준비돼 있는지 (NAV_TO_ZONE 만 따로 실행할 때 엉뚱한 위치에서 출발 방지)"""
+        if not self.check.wait_for_service(timeout_sec=3.0):
+            return '위치추정 안 떠 있음'
+        f = self.check.call_async(self.IsValid.Request(code=0))
+        if not self.wait(f, 3.0) or not f.result().valid:
+            return '위치추정 안 됨 (PRECHECK 먼저)'
+        if not self.nav_active.wait_for_service(timeout_sec=3.0):
+            return 'Nav2 안 떠 있음'
+        f = self.nav_active.call_async(Trigger.Request())
+        if not self.wait(f, 3.0) or not f.result().success:
+            return 'Nav2 준비 안 됨 (PRECHECK 먼저)'
+        return None
+
+    # ---- 단계: 성공하면 None, 실패하면 이유 ----
+    def precheck(self):
         err = self.wait_localized()
         if err:
-            return self.status(f'failed: {err}', warn=True)
+            return err
         self.status('waiting_nav')
-        err = self.wait_nav_active()
+        return self.wait_nav_active()
+
+    def nav_to_zone(self):
+        err = self.ready_error()
         if err:
-            return self.status(f'failed: {err}', warn=True)
+            return err
         n = len(self.goals)
         for i, g in enumerate(self.goals, 1):
             for k in range(self.retries + 1):
                 if self.cancelled:
-                    return self.status('failed: 취소됨', warn=True)
+                    return '취소됨'
                 self.status(f"navigating {i}/{n} {g['name']}" + (f' (재시도 {k})' if k else ''))
                 err = self.go(g)
                 if err is None:
                     break
                 self.get_logger().warn(f"{g['name']}: {err}")
                 if self.cancelled:
-                    return self.status('failed: 취소됨', warn=True)
+                    return '취소됨'
                 time.sleep(3.0)
             else:
-                return self.status(f"failed: {g['name']} 도착 실패 ({err})", warn=True)
-        self.status('succeeded')
+                return f"{g['name']} 도착 실패 ({err})"
+        return None
+
+    def run_steps(self, names):
+        for name in names:
+            err = '취소됨' if self.cancelled else self.steps[name]()
+            if err:
+                return self.status(f'failed: {err}', warn=True)
+        self.status('succeeded' if len(names) == len(self.steps) else f'succeeded {names[0]}')
+
+    def run(self):
+        if not self.wait_start:
+            return self.run_steps(list(self.steps))
+        self.status('waiting_start')
+        while rclpy.ok():
+            if self.request is not None:
+                self.run_steps(self.request)    # 마지막 상태(succeeded / failed)는 다음 출발까지 그대로 둠
+                self.request = None
+            time.sleep(0.1)
 
 
 def main():
@@ -198,7 +243,6 @@ def main():
     node = Mission()
     ex = MultiThreadedExecutor()
     ex.add_node(node)
-    import threading
     threading.Thread(target=ex.spin, daemon=True).start()
     try:
         node.run()

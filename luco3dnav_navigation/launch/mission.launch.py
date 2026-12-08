@@ -1,4 +1,7 @@
-"""미션: 켜면 바로 위치추정 -> 미리 정한 목표(params/mission_goals.yaml)로 이동. task planner 가 이 런치를 띄우면 됨.
+"""미션: 위치추정 -> 미리 정한 목표(params/mission_goals.yaml)로 이동.
+
+  로봇에서는 bringup_luco 가 wait_start:=true 로 같이 켬 -> GUI(luco_monitor)의 START 로 출발. 아래는 따로 켤 때
+  (bringup 을 with_mission:=false 로. 미션 노드가 이미 있으면 에러로 멈춤: 두 개면 취소가 엉뚱한 쪽으로 갈 수 있음).
 
   로봇 PC (luco_net.sh source, bringup_luco 실행 중):
     ros2 launch luco3dnav_navigation mission.launch.py
@@ -10,7 +13,7 @@ with_nav:=auto (기본): Nav2(bt_navigator)가 이미 떠 있으면(bringup_luco
                        없으면 navigation.launch.py(위치추정 + Nav2)도 같이 띄움. true/false 로 강제.
   스택을 같이 띄워야 하는데 Nav2/위치추정/센서 노드가 하나라도 이미 있으면 에러로 멈춤 (true 로 강제해도).
   두 벌이 뜨면 controller_server 가 목표를 거부하고 IMU 시리얼 포트도 겹침 (2026-12-09 bag). false 는 검사 안 함.
-wait_start:=true : 스택만 미리 띄워 두고 /mission/start (std_srvs/Trigger) 호출 때 출발.
+wait_start:=true : 미리 띄워 두고 /mission/start (std_srvs/Trigger) 호출 때 출발. 끝난 뒤 다시 호출하면 다시 출발.
 """
 import glob
 import os
@@ -96,6 +99,8 @@ def nodes(context):
     lc = lambda k: LaunchConfiguration(k).perform(context)  # noqa: E731
     share = get_package_share_directory('luco3dnav_navigation')
     out = []
+    if local_procs({'mission.py'}):
+        raise RuntimeError('[mission] 미션 노드가 이미 떠 있음 (bringup_luco). GUI 의 START 또는 /mission/start 로 출발')
     if need_nav(lc('with_nav').lower(), lc('use_sensors').lower() == 'true'):
         out.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'navigation.launch.py')),

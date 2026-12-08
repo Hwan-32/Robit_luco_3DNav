@@ -26,11 +26,16 @@ ros2 launch luco3dnav_navigation navigation.launch.py rviz_only:=true
 - 경로 계획용 지도: `map_yaml:=<yaml>` (기본 `maps/nav/grid_points2.yaml`, 없으면 `grid.yaml`).
 - bag 시험: `use_sensors:=false` + `ros2 bag play <bag> --clock --topics /imu/data /velodyne_points` (로봇은 안 움직이지만 경로·costmap·속도 명령 확인).
 
-## 미션 (task planner 용)
+## 미션
+
+로봇에서 `bringup_luco` 를 켜면 미션 노드가 대기 상태로 같이 뜬다 (`with_mission:=false` 로 끔). **GUI(luco_monitor)의 START 로 출발**, STOP 으로 취소, 끝난 뒤 다시 START 하면 다시 출발.
 
 ```bash
-# 로봇 PC (luco_net.sh, bringup_luco 실행 중). Nav2 가 이미 떠 있으면 미션 노드만, 없으면 위치추정+Nav2 도 같이 띄움 (with_nav:=auto)
-ros2 launch luco3dnav_navigation mission.launch.py                       # 목표: params/mission_goals.yaml
+ros2 service call /mission/start std_srvs/srv/Trigger               # 처음부터 (task planner). 로봇이 바로 움직임
+ros2 service call /mission/step/precheck std_srvs/srv/Trigger       # S1만: 위치추정 + Nav2 준비 확인 (안 움직임)
+ros2 service call /mission/step/nav_to_zone std_srvs/srv/Trigger    # S2만: 목표로 주행. 로봇이 바로 움직임
+# 미션만 따로 (bringup 을 with_mission:=false 로 켰을 때). Nav2 가 없으면 위치추정+Nav2 도 같이 띄움 (with_nav:=auto)
+ros2 launch luco3dnav_navigation mission.launch.py                       # 켜자마자 출발. 목표: params/mission_goals.yaml
 ros2 launch luco3dnav_navigation mission.launch.py goals_file:=<yaml> wait_start:=true   # /mission/start 호출 때 출발
 ros2 topic echo /mission/status      # localizing -> waiting_nav -> navigating i/n <이름> -> succeeded | failed: <이유>
 ros2 service call /mission/cancel std_srvs/srv/Trigger
