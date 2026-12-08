@@ -44,6 +44,12 @@ struct NodeConfig
     bool lidar_deskew = false;
     // 라이다 시각 보정(초): 라이다 시각 + lidar_time_offset = IMU 시계 기준 시각
     double lidar_time_offset = 0.0;
+    // 휠 모드 world_frame -> odom_frame TF 를 스캔 시각보다 이만큼(초) 미래 시각으로 발행 (AMCL transform_tolerance 와 같은 방식).
+    // 스캔 시각 그대로면 TF 가 늘 현재보다 늦어 Nav2 가 현재 시각으로 조회할 때 "미래 요청" 오류. 0 = 원본 동작
+    double odom_tf_future = 0.0;
+    // 로봇 몸체 상자 [x_min, x_max, y_min, y_max] (라이다 좌표) 안 점 제거. 라이다 min_range 를 줄여도 자기 몸이 안 들어가게.
+    // 비어 있으면 원본 동작
+    std::vector<double> lidar_body_box;
 };
 struct StateData
 {
@@ -121,6 +127,21 @@ public:
             m_node_config.lidar_deskew = config["lidar_deskew"].as<bool>();
         if (config["lidar_time_offset"])
             m_node_config.lidar_time_offset = config["lidar_time_offset"].as<double>();
+        if (config["odom_tf_future"])
+            m_node_config.odom_tf_future = config["odom_tf_future"].as<double>();
+        if (config["lidar_body_box"])
+        {
+            m_node_config.lidar_body_box = config["lidar_body_box"].as<std::vector<double>>();
+            if (m_node_config.lidar_body_box.size() != 4)
+            {
+                RCLCPP_WARN(this->get_logger(), "lidar_body_box 는 [x_min, x_max, y_min, y_max] 4개여야 함 -> 안 씀");
+                m_node_config.lidar_body_box.clear();
+            }
+            else
+                RCLCPP_INFO(this->get_logger(), "lidar_body_box (라이다 좌표) x %.3f~%.3f, y %.3f~%.3f 안 점 제거",
+                            m_node_config.lidar_body_box[0], m_node_config.lidar_body_box[1],
+                            m_node_config.lidar_body_box[2], m_node_config.lidar_body_box[3]);
+        }
         RCLCPP_INFO(this->get_logger(), "lidar_deskew=%d lidar_time_offset=%.4f",
                     m_node_config.lidar_deskew, m_node_config.lidar_time_offset);
         if (config["t_bi"] && config["r_bi"])
@@ -200,7 +221,8 @@ public:
         // pcl::fromROSMsg(*msg, *cloud);
         double start_offset = 0.0;
         CloudType::Ptr cloud = Utils::velo2PCL(msg, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range, m_builder_config.lidar_max_range,
-                                               m_node_config.lidar_deskew, &start_offset);
+                                               m_node_config.lidar_deskew, &start_offset,
+                                               m_node_config.lidar_body_box.empty() ? nullptr : m_node_config.lidar_body_box.data());
         std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
         // 스캔 시작 시각 (점별 시간 curvature는 이 시각 기준 ms)
         double timestamp = Utils::getSec(msg->header) + start_offset + m_node_config.lidar_time_offset;
@@ -357,7 +379,7 @@ public:
         geometry_msgs::msg::TransformStamped ts;
         ts.header.frame_id = m_node_config.world_frame;
         ts.child_frame_id = m_node_config.odom_frame;
-        ts.header.stamp = stamp;
+        ts.header.stamp = stamp + rclcpp::Duration::from_seconds(m_node_config.odom_tf_future);
         Eigen::Quaterniond q(r_wo);
         ts.transform.translation.x = t_wo.x();
         ts.transform.translation.y = t_wo.y();

@@ -8,7 +8,7 @@
 //   deskew=false 또는 time 필드가 없으면 원래처럼 모든 점 curvature=0, start_offset=0 (보정 없음)
 // (원본은 여기서 법선을 계산했지만 어디에서도 쓰지 않아 제거: 스캔당 kd-tree 비용 절약)
 pcl::PointCloud<pcl::PointXYZINormal>::Ptr Utils::velo2PCL(const sensor_msgs::msg::PointCloud2::SharedPtr msg, int filter_num, double min_range, double max_range,
-                                                           bool deskew, double *start_offset)
+                                                           bool deskew, double *start_offset, const double *body_box)
 {
     const size_t n = static_cast<size_t>(msg->width) * msg->height;
     int off_x = -1, off_y = -1, off_z = -1, off_i = -1, off_t = -1;
@@ -71,6 +71,9 @@ pcl::PointCloud<pcl::PointXYZINormal>::Ptr Utils::velo2PCL(const sensor_msgs::ms
             continue;
         const double dist_sq = p.x * p.x + p.y * p.y + p.z * p.z;
         if (dist_sq < min_sq || dist_sq > max_sq)
+            continue;
+        // 로봇 몸체 상자 (라이다 좌표 x, y). 높이와 상관없이 제거
+        if (body_box && p.x > body_box[0] && p.x < body_box[1] && p.y > body_box[2] && p.y < body_box[3])
             continue;
         p.intensity = off_i >= 0 ? rd(i, off_i) : 0.0f;
         p.normal_x = p.normal_y = p.normal_z = 0.0f;

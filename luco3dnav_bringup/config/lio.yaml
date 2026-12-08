@@ -21,8 +21,13 @@ lidar_deskew: true
 #   LIO 궤적 대비 IMU 자이로 적분 yaw 잔차가 +0.01 s 에서 최소 (0.5 s 구간 0.28 -> 0.12도),
 #   지도 지표도 +0.015 가 근소하게 최고(47.8 -> 47.1 mm), 복도형으로 가공한 bag 에서도 같거나 약간 나음
 lidar_time_offset: 0.01
+# 휠 모드(wheel_odom:=true) lio_world -> odom TF 를 스캔 시각 + odom_tf_future 초로 발행 (Nav2 현재 시각 조회 "미래 요청" 오류 방지, AMCL 방식)
+odom_tf_future: 0.2
 lidar_filter_num: 3
 lidar_min_range: 0.3
+# 로봇 몸체 상자 [x_min, x_max, y_min, y_max] (라이다 좌표, 라이다 축 = 로봇 축) 안 점 제거 (2026-11-30).
+# base_link 기준 외곽+0.2 m (x -0.55~0.49, y +-0.41) - 라이다 위치 x +0.125. Nav2 body_filter 와 같은 상자
+lidar_body_box: [-0.675, 0.365, -0.41, 0.41]
 lidar_max_range: 30.0
 # 좁은 실내(거리 중앙값 2.4m) 기준. 원본 0.2 / 0.3
 # 0.1/0.1은 어긋남 4% 더 좋지만 스캔 처리 평균 20 -> 29 ms, 최대 123 ms(> 스캔 주기 100 ms, 개발 PC 기준)라 유지

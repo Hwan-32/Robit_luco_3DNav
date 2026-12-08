@@ -4,6 +4,8 @@ odom_topic: /fastlio2/lio_odom
 map_frame: map
 local_frame: lio_world    # 실제로는 lio_odom header.frame_id 를 씀
 update_hz: 10.0
+# map -> lio_world TF 를 마지막 스캔 시각 + tf_future 초로 발행 (Nav2 현재 시각 조회 "미래 요청" 오류 방지, AMCL 방식)
+tf_future: 0.2
 
 rough_scan_resolution: 0.25
 rough_map_resolution: 0.25

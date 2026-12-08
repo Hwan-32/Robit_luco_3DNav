@@ -27,6 +27,9 @@ struct NodeConfig
     std::string map_frame = "map";
     std::string local_frame = "lidar";
     double update_hz = 10.0;
+    // map -> local_frame TF 를 마지막 odom 시각보다 이만큼(초) 미래 시각으로 발행 (AMCL transform_tolerance 와 같은 방식).
+    // 원본은 스캔 시각 그대로라 TF 가 늘 현재보다 늦어 Nav2 의 현재 시각 조회가 "미래 요청" 오류가 됨. 0 = 원본 동작
+    double tf_future = 0.0;
 };
 
 struct NodeState
@@ -92,6 +95,8 @@ public:
         m_config.map_frame = config["map_frame"].as<std::string>();
         m_config.local_frame = config["local_frame"].as<std::string>();
         m_config.update_hz = config["update_hz"].as<double>();
+        if (config["tf_future"])
+            m_config.tf_future = config["tf_future"].as<double>();
 
         m_localizer_config.rough_scan_resolution = config["rough_scan_resolution"].as<double>();
         m_localizer_config.rough_map_resolution = config["rough_map_resolution"].as<double>();
@@ -190,7 +195,7 @@ public:
         geometry_msgs::msg::TransformStamped transformStamped;
         transformStamped.header.frame_id = m_config.map_frame;
         transformStamped.child_frame_id = m_config.local_frame;
-        transformStamped.header.stamp = time;
+        transformStamped.header.stamp = rclcpp::Time(time) + rclcpp::Duration::from_seconds(m_config.tf_future);
         Eigen::Quaterniond q(m_state.last_offset_r);
         V3D t = m_state.last_offset_t;
         transformStamped.transform.translation.x = t.x();
