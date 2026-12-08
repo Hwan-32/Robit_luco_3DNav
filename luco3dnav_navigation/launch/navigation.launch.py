@@ -70,6 +70,9 @@ def nodes(context):
     sim = {'use_sim_time': use_sim_time}       # 노드마다 직접 (yaml 에 키가 없어 RewrittenYaml 로는 안 들어감)
     to_nav = [('cmd_vel', 'cmd_vel_nav')]
     out = [
+        # 정면 = 카메라 쪽: 수동 조작(/front/cmd_vel)과 GUI 표시용. Nav2 는 라이다 쪽을 앞세워 달림
+        Node(package='luco3dnav_navigation', executable='front_drive.py', name='front_drive', output='screen',
+             parameters=[sim, {'cmd_out': lc('cmd_vel_out')}]),
         # 로봇 몸체(외곽+0.2 m) 상자 안 점 제거 -> /fastlio2/body_cloud_nav (costmap, collision_monitor 입력)
         Node(package='luco3dnav_navigation', executable='body_filter.py', name='body_filter', output='screen',
              parameters=[sim]),

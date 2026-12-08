@@ -47,6 +47,17 @@ ros2 service call /mission/cancel std_srvs/srv/Trigger
   `nav_restart_after`(10 s) 뒤 lifecycle_manager 에 RESET -> STARTUP 을 다시 요청한다.
 - 목표마다 `goal_retries`(2) 번 재시도, 그래도 실패하면 `failed:` 로 끝. 마지막 상태는 노드가 살아 있는 동안 계속 유지(transient local).
 
+## 정면과 주행 방향
+
+- 로봇 정면 = **카메라가 보는 쪽** (`base_front` +x). 수동 조작과 GUI 표시의 기준.
+- Nav2(3D Nav 미션)만 **라이다 쪽**(`base_footprint` +x)을 앞세워 달린다. 카메라 쪽 약 60도는 팔에 가려 라이다에 안 보이기 때문.
+  목표 `yaw_deg`, RViz "2D Goal Pose" / "2D Pose Estimate" 화살표도 라이다 쪽 방향이다.
+- 변환은 `scripts/front_drive.py` (navigation.launch.py 가 켬, `with_nav:=false` 면 luco_bringup 이 켬). 조이스틱은 luco_bringup 이 `/front/joy_cmd_vel` 로 리맵하고, GUI 는 아래 옵션으로 켠다.
+
+```bash
+ros2 run luco_monitor luco_monitor --ros-args -p cmd_vel_topic:=/front/cmd_vel -p base_frame:=base_front -p plan_topic:=/front/plan
+```
+
 ## 주의
 
 - 속도: 순항 0.6 m/s (`nav2.yaml` RPP `desired_linear_vel`), 상한 0.7 m/s / 1.2 rad/s (velocity_smoother `max_velocity`).
