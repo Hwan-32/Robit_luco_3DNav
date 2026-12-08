@@ -1,0 +1,41 @@
+# 2D 위치 추정 (localization.launch.py mode:=2d) - Nav2 AMCL
+# 2026-11-27 bag 시험(tune/loc2d)으로 맞춤: FAST-LIO 오도메트리가 바퀴보다 훨씬 정확해서 이동 잡음(alpha)을 0.1 -> 0.02,
+# 라이다 모델을 날카롭게(sigma_hit 0.2 -> 0.1, 빔 90 -> 180). 점 기반 2D 지도 + 초기 위치가 있으면 6/6 이 4~20 cm.
+# 초기 위치 없는 전역 찾기는 2D 로는 거의 실패 -> 시작 위치는 global_localize(3D)가 /initialpose 로 넘겨줌.
+amcl:
+  ros__parameters:
+    global_frame_id: map
+    odom_frame_id: lio_world       # FAST-LIO 오도메트리 (lio_world -> base_footprint)
+    base_frame_id: base_footprint
+    scan_topic: scan
+    map_topic: map
+    robot_model_type: nav2_amcl::DifferentialMotionModel
+    tf_broadcast: true
+    transform_tolerance: 0.5
+    laser_model_type: likelihood_field
+    laser_max_range: 15.0
+    laser_min_range: 0.3
+    laser_likelihood_max_dist: 1.0
+    max_beams: 180
+    sigma_hit: 0.1
+    z_hit: 0.6
+    z_rand: 0.4
+    z_max: 0.05
+    z_short: 0.05
+    min_particles: 500
+    max_particles: 10000
+    pf_err: 0.05
+    pf_z: 0.99
+    resample_interval: 1
+    update_min_d: 0.1
+    update_min_a: 0.1
+    alpha1: 0.02
+    alpha2: 0.02
+    alpha3: 0.02
+    alpha4: 0.02
+    alpha5: 0.02
+    recovery_alpha_fast: 0.1
+    recovery_alpha_slow: 0.001
+    save_pose_rate: 0.5
+    set_initial_pose: false
+    always_reset_initial_pose: false

@@ -211,6 +211,34 @@ Visualization Manager:
     Update Interval: 0
     Value: true
     Visual Enabled: true
+  - Class: rviz_default_plugins/LaserScan
+    Name: scan 2D (mode:=2d)
+    Enabled: true
+    Value: true
+    Color Transformer: FlatColor
+    Color: 0; 255; 0
+    Size (m): 0.05
+    Style: Flat Squares
+    Alpha: 1
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /scan
+  - Class: nav2_rviz_plugins/ParticleCloud
+    Name: AMCL particles (mode:=2d)
+    Enabled: true
+    Value: true
+    Color: 255; 25; 0
+    Shape: Arrow (Flat)
+    Arrow Length: 0.2
+    Topic:
+      Depth: 5
+      Durability Policy: Volatile
+      History Policy: Keep Last
+      Reliability Policy: Best Effort
+      Value: /particle_cloud
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48

@@ -30,6 +30,7 @@ setup(
             'dynamic_filter = luco3dnav_mapping.dynamic_filter:main',
             'set_nav_map = luco3dnav_mapping.set_nav_map:main',
             'global_localize = luco3dnav_mapping.global_localize:main',
+            'cloud_to_scan = luco3dnav_mapping.cloud_to_scan:main',
         ],
     },
 )

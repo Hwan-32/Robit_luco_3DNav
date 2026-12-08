@@ -9,6 +9,8 @@
 4. /localizer/relocalize 로 현재 자세를 넘기고 /localizer/relocalize_check 로 성공 확인. 그 뒤 추적은 localizer 가 함
    (TF map -> lio_world).
 실패하거나 애매하면(대칭 복도 등) 더 모아서 다시 시도. RViz "2D Pose Estimate"(/initialpose)로 직접 줘도 된다.
+target:=amcl (localization.launch.py mode:=2d): 찾은 자세를 localizer 대신 /initialpose 로 AMCL 에 넘기고 끝낸다
+(2D AMCL 은 초기 위치 없이 지도 전체에서 찾는 건 거의 못 해서, 시작 위치만 3D 로 찾아 준다).
 """
 import os
 import time
@@ -152,12 +154,18 @@ class GlobalLocalize(Node):
             write_pcd(self.map_pcd, self.M.P, np.zeros(len(self.M.P), np.float32))
         self.odom = {}
         self.last_odom = None
+        self.last_odom_stamp = None
         self.clouds = []
         self.manual = None
         self.done = False
         self.create_subscription(Odometry, dp('odom_topic', '/fastlio2/lio_odom').value, self.on_odom, 50)
         self.create_subscription(PointCloud2, dp('cloud_topic', '/fastlio2/body_cloud').value, self.on_cloud, 20)
-        self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 1)
+        self.target = dp('target', 'localizer').value
+        if self.target == 'amcl':
+            # RViz 의 2D Pose Estimate 는 AMCL 이 직접 받음 -> 여기선 구독하지 않음 (자기가 낸 /initialpose 도 안 받게)
+            self.init_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
+        else:
+            self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 1)
         from interface.srv import IsValid, Relocalize
         self.Relocalize, self.IsValid = Relocalize, IsValid
         self.cli = self.create_client(Relocalize, '/localizer/relocalize')
@@ -174,6 +182,7 @@ class GlobalLocalize(Node):
 
     def on_odom(self, m):
         self.last_odom = self.pose(m)
+        self.last_odom_stamp = m.header.stamp
         self.odom[round(self.stamp(m.header), 3)] = self.last_odom
         if len(self.odom) > 200:
             self.odom.pop(next(iter(self.odom)))
@@ -243,6 +252,26 @@ class GlobalLocalize(Node):
         return self.relocalize(R * R_lb, R.apply(t_lb) + t)
 
     def relocalize(self, R_mb, t_mb):
+        if self.target == 'amcl':
+            m = PoseWithCovarianceStamped()
+            # 자세를 계산한 odom 의 시각을 붙임: 시각이 없으면 AMCL 이 최신 TF 시각의 자세로 보는데, 빠르게 도는 중이면
+            # 0.1~0.2 s 차이로도 방향이 수십 도 틀어짐 (bag 시험에서 1 m 넘게 틀어진 원인)
+            m.header.frame_id = 'map'
+            m.header.stamp = self.last_odom_stamp
+            m.pose.pose.position.x, m.pose.pose.position.y = float(t_mb[0]), float(t_mb[1])
+            q = Rot.from_euler('z', R_mb.as_euler('zyx')[0]).as_quat()
+            o = m.pose.pose.orientation
+            o.x, o.y, o.z, o.w = (float(v) for v in q)
+            c = [0.0] * 36
+            c[0] = c[7] = 0.25 ** 2
+            c[35] = np.radians(15) ** 2
+            m.pose.covariance = c
+            for _ in range(3):                            # AMCL 이 막 켜졌을 때 대비 몇 번
+                self.init_pub.publish(m)
+                end = time.time() + 0.3
+                while time.time() < end:
+                    rclpy.spin_once(self, timeout_sec=0.05)
+            return True
         yaw, roll, pitch = R_mb.as_euler('ZXY')        # localizer: R = Rz(yaw) Rx(roll) Ry(pitch)
         req = self.Relocalize.Request(pcd_path=self.map_pcd, x=float(t_mb[0]), y=float(t_mb[1]), z=float(t_mb[2]),
                                       yaw=float(yaw), roll=float(roll), pitch=float(pitch))
@@ -264,7 +293,7 @@ class GlobalLocalize(Node):
 
     def run(self):
         log = self.get_logger()
-        if not self.cli.wait_for_service(timeout_sec=30.0):
+        if self.target != 'amcl' and not self.cli.wait_for_service(timeout_sec=30.0):
             log.error('/localizer/relocalize 서비스 없음 (localizer_node 안 뜸?)')
             return 1
         attempt, sec = 0, self.collect
@@ -311,6 +340,9 @@ class GlobalLocalize(Node):
                 sec = min(sec * 2, 20.0)
                 continue
             if self.relocalize_offset(R, t):
+                if self.target == 'amcl':
+                    log.info('초기 위치 찾기 성공 -> AMCL 에 넘김 (/initialpose). 이후 추적은 AMCL')
+                    return 0
                 log.info('초기 위치 찾기 성공 -> localizer 가 추적 중 (TF map -> lio_world)')
                 self.done = True            # 이후엔 /initialpose 로만 다시
                 attempt = self.retries
