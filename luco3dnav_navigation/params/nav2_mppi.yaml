@@ -1,0 +1,399 @@
+# MPPI(+RotationShim) + NavFn 버전 (2026-11-30 까지 기본). 되돌리려면 navigation.launch.py params_file:=<이 파일>
+# Luco Nav2 설정 (ROS 2 Jazzy). navigation.launch.py 가 읽음.
+#
+# TF:  map -(localizer)-> lio_world -(FAST-LIO)-> [odom -(휠)->] base_footprint
+#      로컬 프레임(아래 "odom")은 launch 가 wheel_odom 에 따라 odom / lio_world 로 바꿔 넣음
+# 오도메트리: /fastlio2/lio_odom (base_footprint 기준 속도 포함)
+# 장애물: /fastlio2/body_cloud (디스큐된 스캔, base_footprint 기준). 주의: velodyne 드라이버 최소 거리 0.9 m
+#        -> 로봇 0.9 m 안쪽은 새로 안 보임 (멀리서 본 장애물은 costmap 에 남아 있음)
+# 출력: /drive_guard/cmd_vel (TwistStamped) -> luco_drive_guard(로봇 luco_ws) -> /diff_drive_controller/cmd_vel.
+# 왼쪽 바퀴 모터가 가끔 출발을 안 해서, 감시 노드가 확인하며 느리게 출발시킴. 감시 없이 바로 보내려면 cmd_vel_out:=/diff_drive_controller/cmd_vel
+#
+# 로봇 외곽(footprint): URDF 충돌 모델 x -0.35 ~ 0.29, y ±0.21 (접은 팔이 뒤로 나옴) + 여유 2 cm. 회전 중심 = 원점
+# 속도 한계: controllers.yaml 가감속 1.0 m/s², 1.0 rad/s². 처음엔 0.5 m/s 로 보수적으로 (조이스틱 최대 1.0)
+
+bt_navigator:
+  ros__parameters:
+    global_frame: map
+    robot_base_frame: base_footprint
+    odom_topic: /fastlio2/lio_odom
+    bt_loop_duration: 10
+    default_server_timeout: 20
+    wait_for_service_timeout: 1000
+    action_server_result_timeout: 900.0
+    navigators: ["navigate_to_pose", "navigate_through_poses"]
+    navigate_to_pose:
+      plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
+    navigate_through_poses:
+      plugin: "nav2_bt_navigator::NavigateThroughPosesNavigator"
+    error_code_names:
+      - compute_path_error_code
+      - follow_path_error_code
+
+controller_server:
+  ros__parameters:
+    enable_stamped_cmd_vel: true
+    odom_topic: /fastlio2/lio_odom
+    controller_frequency: 10.0        # 로봇 PC 에서 20 Hz 는 5~11 Hz 로 밀림 (2026-11-28) -> 10 Hz, model_dt 와 같게
+    costmap_update_timeout: 0.30
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    failure_tolerance: 0.3
+    progress_checker_plugins: ["progress_checker"]
+    goal_checker_plugins: ["general_goal_checker"]
+    controller_plugins: ["FollowPath"]
+    use_realtime_priority: false
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.3
+      movement_time_allowance: 10.0
+    general_goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      stateful: true
+      # 도착 직전 미세 조정 명령을 줄임 (바퀴-모터 벨트 유격 때문에 작은 명령은 실제로 안 움직임)
+      xy_goal_tolerance: 0.25
+      yaw_goal_tolerance: 0.3
+    # RotationShim + MPPI: 경로 방향과 45도 넘게 틀어져 있으면(출발 때 등) 먼저 제자리에서 확실한 속도로 돌려
+    # 방향을 맞춘 뒤 MPPI 로 넘김 -> 출발할 때 조금씩 비트는 미세 명령(벨트 유격 때문에 실제론 안 움직임)이 없어짐.
+    # 아래 MPPI 설정(time_steps 등)은 primary_controller 가 같은 FollowPath 이름으로 읽음.
+    # MPPI: 샘플링 기반. 스키드 스티어 = DiffDrive 모델 (옆으로 못 감)
+    FollowPath:
+      plugin: "nav2_rotation_shim_controller::RotationShimController"
+      primary_controller: "nav2_mppi_controller::MPPIController"
+      angular_dist_threshold: 0.785      # 경로 방향과 이 이상(45도) 틀어지면 제자리 회전
+      angular_disengage_threshold: 0.3   # 이 아래(17도)로 맞으면 MPPI 로
+      forward_sampling_distance: 0.5
+      rotate_to_heading_angular_vel: 0.8 # 제자리 회전 속도 (바퀴 약 2.6 rad/s, 유격 넘기기 충분)
+      max_angular_accel: 1.0
+      simulate_ahead_time: 1.0
+      rotate_to_goal_heading: false
+      time_steps: 30                    # 30 x 0.1 s = 3 s 앞까지 예측
+      model_dt: 0.1
+      batch_size: 1000
+      ax_max: 1.0
+      ax_min: -1.0
+      ay_max: 0.0
+      ay_min: 0.0
+      az_max: 1.0
+      vx_std: 0.2
+      vy_std: 0.0
+      wz_std: 0.3                       # 0.4 -> 0.3: 회전 명령 떨림(+/- 반복) 줄임
+      vx_max: 0.7                       # 0.5 -> 0.7 (2026-11-28 사용자 요청)
+      vx_min: -0.3
+      vy_max: 0.0
+      wz_max: 1.2
+      iteration_count: 1
+      prune_distance: 1.7
+      transform_tolerance: 0.5
+      temperature: 0.3
+      gamma: 0.015
+      motion_model: "DiffDrive"
+      visualize: true
+      regenerate_noises: true
+      TrajectoryVisualizer:
+        trajectory_step: 5
+        time_step: 3
+      critics: [
+        "ConstraintCritic", "CostCritic", "GoalCritic",
+        "GoalAngleCritic", "PathAlignCritic", "PathFollowCritic",
+        "PathAngleCritic", "PreferForwardCritic"]
+      ConstraintCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 4.0
+      GoalCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        threshold_to_consider: 1.4
+      GoalAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.0
+        threshold_to_consider: 0.5
+      PreferForwardCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        threshold_to_consider: 0.5
+      CostCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 3.81
+        near_collision_cost: 253
+        critical_cost: 300.0
+        consider_footprint: true          # 로봇이 원이 아니라 직사각형 (길이 0.68 x 폭 0.46)
+        collision_cost: 1000000.0
+        near_goal_distance: 1.0
+        trajectory_point_step: 2
+      PathAlignCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 14.0
+        max_path_occupancy_ratio: 0.05
+        trajectory_point_step: 4
+        threshold_to_consider: 0.5
+        offset_from_furthest: 20
+        use_path_orientations: false
+      PathFollowCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0
+        offset_from_furthest: 5
+        threshold_to_consider: 1.4
+      PathAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 2.0
+        offset_from_furthest: 4
+        threshold_to_consider: 0.5
+        max_angle_to_furthest: 1.0
+        mode: 0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      transform_tolerance: 0.5            # localizer 의 map->lio_world TF 는 라이다 스캔 시각 -> 현재 시각 조회가 수십 ms 미래가 됨
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      global_frame: odom                  # launch 가 odom / lio_world 로 바꿈
+      robot_base_frame: base_footprint
+      rolling_window: true
+      width: 5
+      height: 5
+      resolution: 0.05
+      footprint: "[[0.31, 0.23], [0.31, -0.23], [-0.37, -0.23], [-0.37, 0.23]]"
+      plugins: ["stvl_layer", "inflation_layer"]
+      # STVL: 장애물 칸(voxel)이 시간이 지나면 저절로 사라짐 -> 사람이 지나간 자국이 안 남음 (로컬: 1.5초).
+      # 라이다 시야(수평 360, 수직 +-15도, 0.5~5 m) 안인데 다시 안 찍히면 decay_acceleration 으로 더 빨리 지움.
+      # 주의: 라이다 사각(0.5 m 안)으로 들어간 물체도 voxel_decay 뒤에는 사라짐
+      stvl_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 1.5
+        decay_model: 0                  # 0 = 선형 (voxel_decay 초 뒤 사라짐)
+        voxel_size: 0.05
+        track_unknown_space: true
+        mark_threshold: 0
+        update_footprint_enabled: true
+        combination_method: 1           # 1 = 아래 레이어와 max
+        origin_z: 0.0
+        publish_voxel_map: true
+        transform_tolerance: 0.5
+        mapping_mode: false
+        map_save_duration: 60.0
+        observation_sources: lidar_mark lidar_clear
+        lidar_mark:
+          data_type: PointCloud2
+          topic: /fastlio2/body_cloud
+          sensor_frame: velodyne
+          marking: true
+          clearing: false
+          obstacle_range: 4.0
+          min_obstacle_height: 0.15       # 바닥 제외 (먼 바닥 링이 0.05~0.15 m 로 찍힘). 로봇 높이 0.46 m + 여유 -> 0.8 m
+          max_obstacle_height: 0.8
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
+          inf_is_valid: false
+          filter: "passthrough"
+          voxel_min_points: 0
+          clear_after_reading: true
+        lidar_clear:
+          enabled: true
+          data_type: PointCloud2
+          topic: /fastlio2/body_cloud
+          sensor_frame: velodyne
+          marking: false
+          clearing: true
+          min_z: 0.5                      # 라이다 최소 거리 (velodyne.yaml min_range)
+          max_z: 5.0
+          vertical_fov_angle: 0.523       # VLP-16 +-15도
+          vertical_fov_padding: 0.05
+          horizontal_fov_angle: 6.29
+          decay_acceleration: 5.0
+          model_type: 1                   # 3D 라이다
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 4.0
+        inflation_radius: 0.55
+      always_send_full_costmap: true
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      transform_tolerance: 0.5            # localizer 의 map->lio_world TF 는 라이다 스캔 시각 -> 현재 시각 조회가 수십 ms 미래가 됨
+      update_frequency: 1.0
+      publish_frequency: 1.0
+      global_frame: map
+      robot_base_frame: base_footprint
+      resolution: 0.05
+      track_unknown_space: true
+      footprint: "[[0.31, 0.23], [0.31, -0.23], [-0.37, -0.23], [-0.37, 0.23]]"
+      plugins: ["static_layer", "stvl_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+      # STVL: 장애물 칸(voxel)이 시간이 지나면 저절로 사라짐 -> 사람이 지나간 자국이 안 남음 (전역: 3초).
+      # 라이다 시야(수평 360, 수직 +-15도, 0.5~5 m) 안인데 다시 안 찍히면 decay_acceleration 으로 더 빨리 지움.
+      # 주의: 라이다 사각(0.5 m 안)으로 들어간 물체도 voxel_decay 뒤에는 사라짐
+      stvl_layer:
+        plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
+        enabled: true
+        voxel_decay: 3.0
+        decay_model: 0                  # 0 = 선형 (voxel_decay 초 뒤 사라짐)
+        voxel_size: 0.05
+        track_unknown_space: true
+        mark_threshold: 0
+        update_footprint_enabled: true
+        combination_method: 1           # 1 = 아래 레이어와 max
+        origin_z: 0.0
+        publish_voxel_map: true
+        transform_tolerance: 0.5
+        mapping_mode: false
+        map_save_duration: 60.0
+        observation_sources: lidar_mark lidar_clear
+        lidar_mark:
+          data_type: PointCloud2
+          topic: /fastlio2/body_cloud
+          sensor_frame: velodyne
+          marking: true
+          clearing: false
+          obstacle_range: 4.0
+          min_obstacle_height: 0.15       # 바닥 제외 (먼 바닥 링이 0.05~0.15 m 로 찍힘). 로봇 높이 0.46 m + 여유 -> 0.8 m
+          max_obstacle_height: 0.8
+          expected_update_rate: 0.0
+          observation_persistence: 0.0
+          inf_is_valid: false
+          filter: "passthrough"
+          voxel_min_points: 0
+          clear_after_reading: true
+        lidar_clear:
+          enabled: true
+          data_type: PointCloud2
+          topic: /fastlio2/body_cloud
+          sensor_frame: velodyne
+          marking: false
+          clearing: true
+          min_z: 0.5                      # 라이다 최소 거리 (velodyne.yaml min_range)
+          max_z: 5.0
+          vertical_fov_angle: 0.523       # VLP-16 +-15도
+          vertical_fov_padding: 0.05
+          horizontal_fov_angle: 6.29
+          decay_acceleration: 5.0
+          model_type: 1                   # 3D 라이다
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 4.0
+        inflation_radius: 0.55
+      always_send_full_costmap: true
+
+planner_server:
+  ros__parameters:
+    expected_planner_frequency: 20.0
+    planner_plugins: ["GridBased"]
+    costmap_update_timeout: 1.0
+    GridBased:
+      plugin: "nav2_navfn_planner::NavfnPlanner"
+      tolerance: 0.3
+      use_astar: true
+      allow_unknown: false                # 지도에서 못 본 곳(회색)으로는 경로 안 냄
+
+smoother_server:
+  ros__parameters:
+    smoother_plugins: ["simple_smoother"]
+    simple_smoother:
+      plugin: "nav2_smoother::SimpleSmoother"
+      tolerance: 1.0e-10
+      max_its: 1000
+      do_refinement: true
+
+behavior_server:
+  ros__parameters:
+    enable_stamped_cmd_vel: true
+    local_costmap_topic: local_costmap/costmap_raw
+    global_costmap_topic: global_costmap/costmap_raw
+    local_footprint_topic: local_costmap/published_footprint
+    global_footprint_topic: global_costmap/published_footprint
+    cycle_frequency: 10.0
+    behavior_plugins: ["spin", "backup", "drive_on_heading", "assisted_teleop", "wait"]
+    spin:
+      plugin: "nav2_behaviors::Spin"
+    backup:
+      plugin: "nav2_behaviors::BackUp"
+    drive_on_heading:
+      plugin: "nav2_behaviors::DriveOnHeading"
+    wait:
+      plugin: "nav2_behaviors::Wait"
+    assisted_teleop:
+      plugin: "nav2_behaviors::AssistedTeleop"
+    local_frame: odom                     # launch 가 odom / lio_world 로 바꿈
+    global_frame: map
+    robot_base_frame: base_footprint
+    transform_tolerance: 0.5
+    simulate_ahead_time: 2.0
+    max_rotational_vel: 1.0
+    min_rotational_vel: 0.4
+    rotational_acc_lim: 1.0
+
+waypoint_follower:
+  ros__parameters:
+    loop_rate: 20
+    stop_on_failure: false
+    action_server_result_timeout: 900.0
+    waypoint_task_executor_plugin: "wait_at_waypoint"
+    wait_at_waypoint:
+      plugin: "nav2_waypoint_follower::WaitAtWaypoint"
+      enabled: true
+      waypoint_pause_duration: 200
+
+velocity_smoother:
+  ros__parameters:
+    enable_stamped_cmd_vel: true
+    smoothing_frequency: 20.0
+    stamp_smoothed_velocity_with_smoothing_time: false
+    scale_velocities: false
+    feedback: "OPEN_LOOP"
+    max_velocity: [0.7, 0.0, 1.2]
+    min_velocity: [-0.3, 0.0, -1.2]
+    max_accel: [1.0, 0.0, 1.0]
+    max_decel: [-1.0, 0.0, -1.0]
+    odom_topic: /fastlio2/lio_odom
+    odom_duration: 0.1
+    deadband_velocity: [0.0, 0.0, 0.0]
+    velocity_timeout: 1.0
+
+# 마지막 안전장치: 1.2 초 안에 로봇 외곽이 점에 닿을 것 같으면 감속/정지 -> cmd_vel_out_topic (launch 의 cmd_vel_out 이 덮어씀)
+collision_monitor:
+  ros__parameters:
+    enable_stamped_cmd_vel: true
+    base_frame_id: base_footprint
+    odom_frame_id: odom                   # launch 가 odom / lio_world 로 바꿈
+    cmd_vel_in_topic: cmd_vel_smoothed
+    cmd_vel_out_topic: /drive_guard/cmd_vel
+    state_topic: collision_monitor_state
+    transform_tolerance: 0.5
+    source_timeout: 1.0
+    base_shift_correction: true
+    stop_pub_timeout: 2.0
+    polygons: ["FootprintApproach"]
+    FootprintApproach:
+      type: "polygon"
+      action_type: "approach"
+      footprint_topic: /local_costmap/published_footprint
+      time_before_collision: 1.2
+      simulation_time_step: 0.1
+      min_points: 6
+      visualize: false
+      enabled: true
+    observation_sources: ["lidar"]
+    lidar:
+      type: "pointcloud"
+      topic: /fastlio2/body_cloud
+      min_height: 0.15
+      max_height: 0.8
+      enabled: true
+
+map_server:
+  ros__parameters:
+    frame_id: map

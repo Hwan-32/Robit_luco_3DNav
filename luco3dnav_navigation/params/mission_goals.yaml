@@ -1,0 +1,6 @@
+# 미션 목표 지점 (map 좌표, 기준 지도 maps/nav 기준). 순서대로 이동. 기준 지도를 바꾸면 다시 잡을 것.
+# 좌표 잡기: 로봇을 그 자리에 두고  ros2 run tf2_ros tf2_echo map base_footprint  (x, y, yaw)
+#           또는 RViz "Publish Point" 로 찍고  ros2 topic echo /clicked_point
+# yaw_deg: 도착했을 때 로봇 앞 방향 (map x축 기준, 반시계 +)
+goals:
+  - {name: goal1, x: 5.20, y: -0.21, yaw_deg: -58.0}   # 2026-12-04 로봇 실제 위치 (tf2_echo map base_footprint)

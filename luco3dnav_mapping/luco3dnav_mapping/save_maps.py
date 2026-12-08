@@ -96,9 +96,10 @@ class Saver(Node):
         write_pgm(os.path.join(out, 'grid.pgm'), img)
         q = m.info.origin.orientation
         yaw = float(np.arctan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+        # free_thresh 0.196: 모름(205) = 점유 0.196 이 "빈 곳"으로 읽히지 않게 (0.25 면 Nav2 map_server 가 회색을 빈 곳으로 읽음)
         with open(os.path.join(out, 'grid.yaml'), 'w') as f:
             f.write(f'image: grid.pgm\nmode: trinary\nresolution: {m.info.resolution}\n'
-                    f'origin: [{o.x}, {o.y}, {yaw}]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.25\n')
+                    f'origin: [{o.x}, {o.y}, {yaw}]\nnegate: 0\noccupied_thresh: 0.65\nfree_thresh: 0.196\n')
         return True, (f'{m.info.width}x{m.info.height} @ {m.info.resolution:.2f} m, 장애물 {int((img == 0).sum())} 셀'
                       + (f' (잡티 {freed} 셀 지움)' if freed else '')
                       + (f' (낮은 장애물 {added} 셀 추가)' if added else ''))

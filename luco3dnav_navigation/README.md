@@ -1,7 +1,55 @@
-# luco3dnav_navigation (skeleton)
-아직 ROS 패키지 아님 (package.xml 없음 → colcon이 무시함). 3D Nav 구성용 자리.
-- config/  : localizer / 센서 관련 설정
-- params/  : nav2 파라미터 (costmap, planner, controller)
-- launch/  : bringup (localizer + nav2 + map_server)
-- rviz/    : rviz 설정
-- scripts/ : pcd → 2D grid 변환 등 유틸
+# luco3dnav_navigation
+
+저장된 지도 위에서 Nav2로 목표 지점까지 자율 주행. 위치 추정은 `luco3dnav_bringup/localization.launch.py`(3D)를 그대로 쓴다.
+
+| 파일 | 내용 |
+|---|---|
+| `launch/navigation.launch.py` | 위치 추정 + map_server(경로 계획용 2D 지도) + Nav2 + RViz |
+| `launch/mission.launch.py` | 미션: 켜면 위치추정 끝나길 기다렸다가 `params/mission_goals.yaml` 목표로 차례로 이동 (`scripts/mission.py`) |
+| `params/nav2.yaml` | Nav2 설정: Regulated Pure Pursuit(제자리 회전 내장), Smac Planner 2D, costmap STVL(장애물 = `/fastlio2/body_cloud`, 시간 지나면 사라짐), collision_monitor |
+| `params/nav2_mppi.yaml` | 이전 버전: MPPI(+RotationShim), NavFn. `params_file:=` 로 선택 |
+| `rviz/navigation.rviz` | Nav2 기본 화면 + 라이다 점군 |
+
+설치 (Nav2 없으면): `sudo apt install ros-jazzy-navigation2`
+
+## 실행
+
+```bash
+# 로봇 PC (luco 터미널마다 sb_luco + luco_net.sh). 조이스틱 노드가 cmd_vel 을 0 으로 계속 덮으므로 with_joy:=false
+ros2 launch luco_bringup luco.launch.py with_joy:=false   # = bringup_luco, 바퀴 감시(drive_guard)도 같이 뜸
+ros2 launch luco3dnav_navigation navigation.launch.py wheel_odom:=true use_description:=false use_static_tf:=false use_rviz:=false
+# 개발 PC: RViz 만 -> "2D Goal Pose" 로 목표
+ros2 launch luco3dnav_navigation navigation.launch.py rviz_only:=true
+```
+
+- 시작 위치는 `global_localize`가 스스로 찾는다. 틀리면 RViz "2D Pose Estimate".
+- 경로 계획용 지도: `map_yaml:=<yaml>` (기본 `maps/nav/grid_points2.yaml`, 없으면 `grid.yaml`).
+- bag 시험: `use_sensors:=false` + `ros2 bag play <bag> --clock --topics /imu/data /velodyne_points` (로봇은 안 움직이지만 경로·costmap·속도 명령 확인).
+
+## 미션 (task planner 용)
+
+```bash
+# 로봇 PC (luco_net.sh, bringup_luco 실행 중). Nav2 가 이미 떠 있으면 미션 노드만, 없으면 위치추정+Nav2 도 같이 띄움 (with_nav:=auto)
+ros2 launch luco3dnav_navigation mission.launch.py                       # 목표: params/mission_goals.yaml
+ros2 launch luco3dnav_navigation mission.launch.py goals_file:=<yaml> wait_start:=true   # /mission/start 호출 때 출발
+ros2 topic echo /mission/status      # localizing -> waiting_nav -> navigating i/n <이름> -> succeeded | failed: <이유>
+ros2 service call /mission/cancel std_srvs/srv/Trigger
+```
+
+- 스택을 같이 띄워야 하는데 Nav2/위치추정/센서 노드가 일부라도 이미 떠 있으면 두 벌이 되지 않게 에러로 멈춘다 (`with_nav:=true` 여도). `with_nav:=false` 는 검사 없이 미션 노드만.
+- 목표 좌표는 map 좌표(기준 지도 maps/nav). 로봇을 그 자리에 두고 `ros2 run tf2_ros tf2_echo map base_footprint` 로 읽어 yaml 에 적는다.
+- 위치추정 성공 판정 = `/localizer/relocalize_check` valid. Nav2 가 TF 전에 기동해 "Aborting bringup" 으로 멈춰 있으면
+  `nav_restart_after`(10 s) 뒤 lifecycle_manager 에 RESET -> STARTUP 을 다시 요청한다.
+- 목표마다 `goal_retries`(2) 번 재시도, 그래도 실패하면 `failed:` 로 끝. 마지막 상태는 노드가 살아 있는 동안 계속 유지(transient local).
+
+## 주의
+
+- 속도: 순항 0.6 m/s (`nav2.yaml` RPP `desired_linear_vel`), 상한 0.7 m/s / 1.2 rad/s (velocity_smoother `max_velocity`).
+  최저 속도는 바퀴 문턱(0.5 rad/s = 0.06 m/s, `luco_drive_guard` calibrate_drive 실측) 위로: 도착 직전 0.12, 감속 0.15 m/s.
+- 컨트롤러를 MPPI 에서 RPP 로 바꾼 이유: 로봇 PC 에서 MPPI 가 10 Hz 도 못 맞추고, 바퀴가 안 도는 작은 명령(0.03 m/s)을 냄.
+  RPP 는 장애물을 스스로 돌아가지 않음 (충돌 예상 시 멈춤, 전역 경로 1 Hz 재계획이 돌아가는 길을 줌).
+- 라이다 드라이버 최소 거리 0.9 m: 로봇 0.9 m 안쪽에 새로 나타난 장애물은 안 보인다 (멀리서 본 장애물은 costmap에 남음).
+- footprint: URDF 충돌 모델 기준 x -0.37 ~ 0.31, y ±0.23 (접은 팔 포함). 팔을 펴고 주행하면 안 맞음.
+- 출력은 `/drive_guard/cmd_vel` (TwistStamped) -> 로봇 luco_ws 의 `luco_drive_guard` 가 바퀴 속도/IMU 로 확인하며 `/diff_drive_controller/cmd_vel` 로 보냄
+  (왼쪽 바퀴 모터가 가끔 출발을 안 하는 문제 대응: 느리게 출발, 안 돌면 정지 후 재시도). 감시 없이 바로: `cmd_vel_out:=/diff_drive_controller/cmd_vel`.
+  조이스틱과 동시에 쓰려면 twist_mux 같은 중재가 필요.

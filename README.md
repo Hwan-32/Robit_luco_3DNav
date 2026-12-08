@@ -7,7 +7,7 @@ Luco 로봇(4륜 스키드 + VLP-16 + EBIMU)용 FAST-LIO2 3D SLAM / 지도 패�
 | `luco3dnav_sensors` | EBIMU 시리얼 → `/imu/data`, Velodyne VLP-16 → `/velodyne_points` |
 | `luco3dnav_bringup` | SLAM 설정(`lio.yaml`, `pgo.yaml`), `mapping.launch.py` / `view.launch.py`, 스크립트(`scripts/`) |
 | `luco3dnav_mapping` | 지도 레이어(3D voxel / 2D occupancy / 2.5D elevation), 지도 저장·후처리 도구 ([README](luco3dnav_mapping/README.md)) |
-| `luco3dnav_navigation` | (작업 예정, 아직 ROS 패키지 아님) localizer, Nav2 |
+| `luco3dnav_navigation` | Nav2 자율 주행 (3D 위치 추정 + Smac 2D + Regulated Pure Pursuit), [README](luco3dnav_navigation/README.md) |
 | `third_party/FASTLIO2_ROS2` | [beomsuchoi/FASTLIO2_ROS2](https://github.com/beomsuchoi/FASTLIO2_ROS2) 수정본 (아래 [변경점](#fastlio2_ros2-변경점)). `hba`는 빌드 제외 |
 
 ## 설치
@@ -41,6 +41,7 @@ colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
 | 저장된 지도의 레이어 다시 만들기 | `ros2 run luco3dnav_mapping rebuild_layers maps/pcd/<이름>` |
 | 기준 지도 정하기 (위치 추정·경로 계획용) | `ros2 run luco3dnav_mapping set_nav_map maps/pcd/<이름>` → `maps/nav/` |
 | 저장된 지도에서 위치 추정 시작 | `ros2 launch luco3dnav_bringup localization.launch.py` (로봇: `wheel_odom:=true use_description:=false use_static_tf:=false use_rviz:=false`) |
+| 저장된 지도에서 자율 주행 (Nav2) | `ros2 launch luco3dnav_navigation navigation.launch.py` (로봇: `wheel_odom:=true use_description:=false use_static_tf:=false use_rviz:=false`, bringup 은 `with_joy:=false`, 바퀴 감시 drive_guard 포함) |
 | 점군 → 2D 지도 GUI, GIMP로 2D 고치기 (개발 PC 전용) | 별도 레포 `pcd2nav2map`: `pcd2nav2map maps/nav`, `pcd2nav2map-layers export/import` |
 | 지도 공유 | `$S/map_release.sh upload <이름> "설명"` / `list` / `download <이름>` |
 | 지도 보기 | `pcl_viewer maps/pcd/<이름>/map.pcd` (뷰어에서 `5` = 높이 색) |
@@ -74,7 +75,7 @@ colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
 
 ## 원격 (로봇 PC 계산, 개발 PC는 RViz)
 
-두 PC 모두 luco 터미널마다 `luco_net.sh`를 source (도메인 46, CycloneDDS 유니캐스트, 로봇 `192.168.0.68` ↔ PC `192.168.0.111`).
+두 PC 모두 luco 터미널마다 `luco_net.sh`를 source (도메인 79 = 로봇 기본과 같음, CycloneDDS 유니캐스트, 로봇 `192.168.0.68` ↔ PC `192.168.0.111`).
 IP가 바뀌면 `export LUCO_ROBOT_IP=... LUCO_PC_IP=...` 후 source. `~/.bashrc`는 바꾸지 않는다.
 
 ```bash
