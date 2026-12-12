@@ -93,7 +93,7 @@ ros2 launch luco3dnav_bringup view.launch.py
 
 - **TF**: `map -(PGO)-> lio_world -(FAST-LIO)-> odom -(휠 오도메트리)-> base_footprint -> base_link -> velodyne / imu_link`.
   `wheel_odom:=true`면 FAST-LIO가 `lio_world -> odom`을 발행해서 휠 odom TF와 안 겹침. 휠 odom이 없으면(bag/핸드헬드) `lio_world -> base_footprint` 직접.
-- **센서 외부 파라미터**(base_link 기준 실측 mm): velodyne (125.45, 0, 306.4), IMU (101.0, 2.25, 254.8), IMU는 z축 -90° 장착.
+- **센서 외부 파라미터**(base_link 기준 실측 mm): velodyne (170.35, 0, 306.4), IMU (145.9, 2.25, 254.8) (2026-12-12 둘 다 x +44.9 mm), IMU는 z축 -90° 장착.
   `lio.yaml`의 `r_bi/t_bi/r_il/t_il`, `luco_description` URDF, `mapping.launch.py` 정적 TF를 항상 같이 맞출 것.
 - **bag**: 센서 토픽(`/imu/data /velodyne_points`, 로봇이면 `+ /diff_drive_controller/odom`)만 녹화. TF는 재생 때 다시 계산되므로 설정을 바꿔도 재사용 가능. 재생은 `--clock` 필수.
 

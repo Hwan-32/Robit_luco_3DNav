@@ -56,7 +56,7 @@ def _project(ps, az_res, el_tol):
 
 
 DEFAULTS = dict(
-    sensor=[0.12545, 0.0, 0.3677],  # base_footprint 기준 라이다 위치 (luco2)
+    sensor=[0.17035, 0.0, 0.3677],  # base_footprint 기준 라이다 위치 (luco2)
     window=2.5,        # 과거 스캔 보관 시간 (s)
     min_age=0.3,       # 이보다 최근 스캔은 비교 안 함 (같은 물체가 거의 같은 자리)
     n_past=8,          # 비교할 과거 스캔 수 (window 안에서 고르게)

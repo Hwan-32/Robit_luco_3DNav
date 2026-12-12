@@ -52,7 +52,7 @@ gravity_align: true
 esti_il: false
 
 # body_frame(base_footprint) -> IMU 외부 파라미터: p_body = r_bi * p_imu + t_bi
-# t_bi = base_footprint 기준 IMU 위치 = base_link 기준 실측 (101.0, 2.25, 254.8) mm + base_link 높이 61.3 mm
+# t_bi = base_footprint 기준 IMU 위치 = base_link 기준 실측 (145.9, 2.25, 254.8) mm + base_link 높이 61.3 mm
 #   (luco_description: base_footprint -> base_link z = wheel_radius - wheel_z = 0.1143 - 0.053)
 # r_bi = IMU 축 방향: IMU가 base_link 대비 z축으로 -90도 돌아가 장착됨
 #   (IMU x = 로봇 오른쪽(-y), IMU y = 로봇 앞(+x)). bags/luco_1125_1934 기울임 테스트로 확인:
@@ -61,14 +61,15 @@ esti_il: false
 # lio_node는 이 값으로 IMU 자세를 body_frame 자세로 바꿔서 odom->base_footprint TF / lio_odom / body_cloud를 낸다.
 # 두 키를 지우면 원래처럼 body_frame == IMU 로 동작 (핸드헬드 bag 등)
 r_bi: [0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-t_bi: [0.101, 0.00225, 0.3161]
+t_bi: [0.1459, 0.00225, 0.3161]   # 2026-12-12 x +44.9 mm (이전 0.101)
 
 # 라이다 -> IMU 외부 파라미터: p_imu = r_il * p_lidar + t_il  (모두 IMU 좌표계 기준)
 # r_il = r_bi^T (라이다 축 = 로봇 축이므로): IMU 기준 라이다는 z축 +90도
 # t_il = IMU 좌표계로 표현한 라이다 원점 위치 = r_bi^T * (p_velodyne - p_imu)
-#   base 기준 차이: velodyne (125.45, 0, 306.4) - imu_link (101.0, 2.25, 254.8) = (24.45, -2.25, 51.6) mm
+#   base 기준 차이: velodyne (170.35, 0, 306.4) - imu_link (145.9, 2.25, 254.8) = (24.45, -2.25, 51.6) mm
 #   -> IMU 좌표계: (2.25, 24.45, 51.6) mm
 #   (직접 측정값 x +23.25, z +51.4 와는 1.2 mm, 0.2 mm 차이 -> URDF와 맞추려고 base 기준 차이 사용)
+#   (2026-12-12 라이다·IMU 를 같이 x +44.9 mm 옮겨서 t_il 은 그대로)
 # mapping.launch.py 정적 TF / luco_description URDF와 맞출 것
 r_il: [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 t_il: [0.00225, 0.02445, 0.0516]

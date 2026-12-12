@@ -39,7 +39,7 @@ def generate_launch_description():
     # bag 데이터 시각과 노드 시각을 맞추기 위해 /clock 사용 (bool 파라미터로 전달)
     sim_time = {'use_sim_time': ParameterValue(LaunchConfiguration('use_sim_time'), value_type=bool)}
 
-    # luco_description URDF와 같은 값 (실측 2026-11-25, base_link 기준)
+    # luco_description URDF와 같은 값 (실측 2026-11-25, 2026-12-12 라이다·IMU x +44.9 mm, base_link 기준)
     #   lio.yaml t_bi는 base_footprint 기준이라 아래 base_link 기준 값보다 z가 0.0613 큼
     # use_description:=true(기본)면 robot_state_publisher가 같은 TF를 주므로 정적 TF는 자동으로 꺼짐
     static_tf_on = IfCondition(PythonExpression(
@@ -50,11 +50,11 @@ def generate_launch_description():
              arguments=['--z', '0.0613', '--frame-id', 'base_footprint', '--child-frame-id', 'base_link'],
              parameters=[sim_time], condition=static_tf_on),
         Node(package='tf2_ros', executable='static_transform_publisher', name='base_to_velodyne',
-             arguments=['--x', '0.12545', '--y', '0.0', '--z', '0.3064',
+             arguments=['--x', '0.17035', '--y', '0.0', '--z', '0.3064',
                         '--frame-id', 'base_link', '--child-frame-id', 'velodyne'],
              parameters=[sim_time], condition=static_tf_on),
         Node(package='tf2_ros', executable='static_transform_publisher', name='base_to_imu',
-             arguments=['--x', '0.101', '--y', '0.00225', '--z', '0.2548', '--yaw', '-1.5707963',
+             arguments=['--x', '0.1459', '--y', '0.00225', '--z', '0.2548', '--yaw', '-1.5707963',
                         '--frame-id', 'base_link', '--child-frame-id', 'imu_link'],
              parameters=[sim_time], condition=static_tf_on),
     ]

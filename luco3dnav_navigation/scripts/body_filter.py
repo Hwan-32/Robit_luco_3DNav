@@ -3,7 +3,7 @@
 
   /fastlio2/body_cloud (base_footprint 프레임) -> body_filter -> /fastlio2/body_cloud_nav
 
-  라이다 min_range(0.5 m)는 라이다 중심 원이라, 라이다가 앞쪽(x +0.125)에 있어 뒤쪽 몸체 끝(x -0.37)이 경계에 걸려 찍힘.
+  라이다 min_range(0.5 m)는 라이다 중심 원이라, 라이다가 앞쪽(x +0.170)에 있어 뒤쪽 몸체 끝(x -0.37)이 경계에 걸려 찍힘.
   로봇 외곽(충돌 모델 x -0.35~0.29, y +-0.21) + margin 상자 안 점은 높이와 상관없이 버림.
   FAST-LIO 입력(/velodyne_points)은 건드리지 않음 (위치 추정용).
   파라미터: x_min x_max y_min y_max (base_footprint = base_link 의 xy), input, output

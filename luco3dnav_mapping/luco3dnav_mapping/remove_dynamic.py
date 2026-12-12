@@ -106,8 +106,8 @@ def main():
 
 def add_args(ap):
     """판정 파라미터 (rebuild_layers 도 같이 씀)"""
-    ap.add_argument('--sensor', default='0.12545,0.0,0.3677',
-                    help='base_footprint 기준 라이다 위치 x,y,z (luco2: base_link (0.12545, 0, 0.3064) + 0.0613)')
+    ap.add_argument('--sensor', default='0.17035,0.0,0.3677',
+                    help='base_footprint 기준 라이다 위치 x,y,z (luco2: base_link (0.17035, 0, 0.3064) + 0.0613)')
     ap.add_argument('--max-range', type=float, default=15.0, help='판정에 쓰는 최대 거리 (m)')
     ap.add_argument('--floor-margin', type=float, default=0.15, help='키프레임 바닥 높이 + 이 값 아래는 판정 안 함 (m)')
     ap.add_argument('--max-height', type=float, default=2.2, help='키프레임 바닥 높이 + 이 값 위는 판정 안 함 (m)')
