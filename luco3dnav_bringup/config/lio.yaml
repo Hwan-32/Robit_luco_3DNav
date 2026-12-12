@@ -26,8 +26,8 @@ odom_tf_future: 0.2
 lidar_filter_num: 3
 lidar_min_range: 0.3
 # 로봇 몸체 상자 [x_min, x_max, y_min, y_max] (라이다 좌표, 라이다 축 = 로봇 축) 안 점 제거 (2026-11-30).
-# base_link 기준 외곽+0.2 m (x -0.55~0.49, y +-0.41) - 라이다 위치 x +0.125. Nav2 body_filter 와 같은 상자
-lidar_body_box: [-0.675, 0.365, -0.41, 0.41]
+# base_link 기준 외곽+0.2 m (x -0.55~0.49, y +-0.41) - 라이다 위치 x +0.17035 (2026-12-12, 이전 0.125). Nav2 body_filter 와 같은 상자
+lidar_body_box: [-0.72035, 0.31965, -0.41, 0.41]
 lidar_max_range: 30.0
 # 좁은 실내(거리 중앙값 2.4m) 기준. 원본 0.2 / 0.3
 # 0.1/0.1은 어긋남 4% 더 좋지만 스캔 처리 평균 20 -> 29 ms, 최대 123 ms(> 스캔 주기 100 ms, 개발 PC 기준)라 유지
