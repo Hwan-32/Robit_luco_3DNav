@@ -122,7 +122,7 @@ def generate_launch_description():
                               description='true: 로봇(luco_bringup 휠 odom). 로컬 프레임 odom, 아니면 lio_world'),
         DeclareLaunchArgument('use_description', default_value='true'),
         DeclareLaunchArgument('use_static_tf', default_value='true'),
-        DeclareLaunchArgument('imu_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('imu_port', default_value='/dev/ebimu'),
         DeclareLaunchArgument('use_rviz', default_value='true'),
         DeclareLaunchArgument('rviz_only', default_value='false', description='true: RViz 만 (개발 PC 원격 보기)'),
 

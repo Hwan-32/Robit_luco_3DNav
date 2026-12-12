@@ -23,7 +23,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('use_imu', default_value='true'),
         DeclareLaunchArgument('use_lidar', default_value='true'),
-        DeclareLaunchArgument('imu_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('imu_port', default_value='/dev/ebimu'),  # udev 링크. ttyUSB 번호는 재부팅마다 바뀜
 
         Node(package='luco3dnav_sensors', executable='ebimu_imu_node', name='ebimu_imu_node',
              parameters=[ebimu_cfg, {'port': imu_port}], output='screen',

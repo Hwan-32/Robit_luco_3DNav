@@ -63,7 +63,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_description', default_value='true'),
         DeclareLaunchArgument('wheel_odom', default_value='false'),
         DeclareLaunchArgument('use_static_tf', default_value='true'),
-        DeclareLaunchArgument('imu_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('imu_port', default_value='/dev/ebimu'),
         DeclareLaunchArgument('octomap', default_value='true', description='3D voxel + 2D occupancy'),
         DeclareLaunchArgument('elevation', default_value='true', description='2.5D elevation'),
         DeclareLaunchArgument('dynamic_filter', default_value='true',

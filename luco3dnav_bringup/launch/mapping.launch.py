@@ -93,7 +93,7 @@ def generate_launch_description():
                               description='false: 지도 만들기 없이 (localization.launch.py 가 씀)'),
         DeclareLaunchArgument('pgo_cloud', default_value='/fastlio2/body_cloud',
                               description='PGO 키프레임 점군 입력 (layers.launch.py 가 동적 필터 결과로 바꿈)'),
-        DeclareLaunchArgument('imu_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('imu_port', default_value='/dev/ebimu'),
 
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(sensors_share, 'launch', 'sensors.launch.py')),

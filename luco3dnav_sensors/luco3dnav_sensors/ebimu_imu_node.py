@@ -42,7 +42,7 @@ def euler_deg_to_quat(roll, pitch, yaw):
 class EbimuImuNode(Node):
     def __init__(self):
         super().__init__('ebimu_imu_node')
-        self.port = self.declare_parameter('port', '/dev/ttyUSB0').value
+        self.port = self.declare_parameter('port', '/dev/ebimu').value
         self.baud = int(self.declare_parameter('baudrate', 115200).value)
         self.frame_id = self.declare_parameter('frame_id', 'imu_link').value
         topic = self.declare_parameter('topic', '/imu/data').value

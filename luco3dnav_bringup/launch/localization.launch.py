@@ -113,7 +113,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_static_tf', default_value='true'),
         DeclareLaunchArgument('use_rviz', default_value='true'),
         DeclareLaunchArgument('use_map_server', default_value='true', description='map_yaml -> /map (2d 는 항상)'),
-        DeclareLaunchArgument('imu_port', default_value='/dev/ttyUSB0'),
+        DeclareLaunchArgument('imu_port', default_value='/dev/ebimu'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'mapping.launch.py')),
             launch_arguments={**{k: LaunchConfiguration(k) for k in passthrough},
