@@ -59,7 +59,6 @@ controller_server:
     #    RPP 는 일정 속도로 달리고 최저 속도를 문턱 위로 지정
     #  - 출발/방향 차이 클 때 제자리 회전 내장 (use_rotate_to_heading)
     #  - 장애물을 스스로 돌아가진 않음: 충돌 예상 시 멈추고, 전역 경로(1 Hz 재계획 + STVL)가 돌아가는 길을 줌
-    # MPPI 버전은 params/nav2_mppi.yaml
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
       desired_linear_vel: 0.6

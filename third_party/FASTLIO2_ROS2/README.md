@@ -80,24 +80,6 @@ ros2 service call /localizer/relocalize_check interface/srv/IsValid "{"code": 0}
 
 ---
 
-### 5. Consistent Map Optimization
-
-1) Launch the Map Optimization Node
-
-```shell
-ros2 launch hba hba_launch.py
-```
-
-2) Call the Optimization Service
-
-```shell
-ros2 service call /hba/refine_map interface/srv/RefineMap "{"maps_path": "your maps directory"}"
-```
-
-**Note:** If you plan to call the optimization service, you must set `save_patches` to `true` when saving the map.
-
----
-
 ## Acknowledgments
 
 1. [FASTLIO2](https://github.com/hku-mars/FAST_LIO)

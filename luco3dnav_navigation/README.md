@@ -7,7 +7,6 @@
 | `launch/navigation.launch.py` | 위치 추정 + map_server(경로 계획용 2D 지도) + Nav2 + RViz |
 | `launch/mission.launch.py` | 미션: 켜면 위치추정 끝나길 기다렸다가 `params/mission_goals.yaml` 목표로 차례로 이동 (`scripts/mission.py`) |
 | `params/nav2.yaml` | Nav2 설정: Regulated Pure Pursuit(제자리 회전 내장), Smac Planner 2D, costmap STVL(장애물 = `/fastlio2/body_cloud`, 시간 지나면 사라짐), collision_monitor |
-| `params/nav2_mppi.yaml` | 이전 버전: MPPI(+RotationShim), NavFn. `params_file:=` 로 선택 |
 | `rviz/navigation.rviz` | Nav2 기본 화면 + 라이다 점군 |
 
 설치 (Nav2 없으면): `sudo apt install ros-jazzy-navigation2`

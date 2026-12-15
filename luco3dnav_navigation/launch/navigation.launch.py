@@ -11,7 +11,7 @@
   localization:=none : 위치 추정 없이 (map -> odom TF 를 다른 곳에서 줄 때, 시뮬레이션 등)
 
 구성: [localization.launch.py: 센서 + TF + FAST-LIO + localizer + global_localize] + map_server(map_yaml -> /map)
-      + Nav2 (planner, controller(Regulated Pure Pursuit, params/nav2_mppi.yaml 은 MPPI), smoother, behavior, bt_navigator, waypoint_follower, velocity_smoother,
+      + Nav2 (planner, controller(Regulated Pure Pursuit), smoother, behavior, bt_navigator, waypoint_follower, velocity_smoother,
               collision_monitor -> cmd_vel_out (기본 /drive_guard/cmd_vel -> luco_drive_guard -> /diff_drive_controller/cmd_vel)) + RViz
 경로 계획용 2D 지도: map_yaml (기본: 기준 지도 폴더 maps/nav 의 grid_points2.yaml, 없으면 grid.yaml)
 """
