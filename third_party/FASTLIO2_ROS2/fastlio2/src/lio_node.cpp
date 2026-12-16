@@ -50,6 +50,9 @@ struct NodeConfig
     // 로봇 몸체 상자 [x_min, x_max, y_min, y_max] (라이다 좌표) 안 점 제거. 라이다 min_range 를 줄여도 자기 몸이 안 들어가게.
     // 비어 있으면 원본 동작
     std::vector<double> lidar_body_box;
+    // 처리 못 한 스캔을 이만큼만 쌓아 둠. 넘치면 오래된 스캔부터 버리고 최신 스캔을 처리 (위치 TF 가 밀려 늦어지는 것 방지).
+    // 스캔 처리가 라이다 주기(0.1 s)보다 오래 걸리면 원본은 대기열이 끝없이 쌓여 위치가 1 s 넘게 늦어짐. 0 = 원본 동작(무제한)
+    int max_lidar_buffer = 0;
 };
 struct StateData
 {
@@ -71,7 +74,8 @@ public:
         RCLCPP_INFO(this->get_logger(), "LIO Node Started");
         loadParameters();
 
-        m_imu_sub = this->create_subscription<sensor_msgs::msg::Imu>(m_node_config.imu_topic, 10, std::bind(&LIONode::imuCB, this, std::placeholders::_1));
+        // IMU 100 Hz: 스캔 하나 처리하는 동안(최대 0.1 s 넘게) 콜백이 못 돌아도 IMU 가 DDS 대기열에서 버려지지 않게 넉넉히 (원본 10 = 0.1 s)
+        m_imu_sub = this->create_subscription<sensor_msgs::msg::Imu>(m_node_config.imu_topic, 200, std::bind(&LIONode::imuCB, this, std::placeholders::_1));
         m_lidar_sub = this->create_subscription<sensor_msgs::msg::PointCloud2>(m_node_config.lidar_topic, 10, std::bind(&LIONode::lidarCB, this, std::placeholders::_1));
 
         m_body_cloud_pub = this->create_publisher<sensor_msgs::msg::PointCloud2>("body_cloud", 10000);
@@ -129,6 +133,8 @@ public:
             m_node_config.lidar_time_offset = config["lidar_time_offset"].as<double>();
         if (config["odom_tf_future"])
             m_node_config.odom_tf_future = config["odom_tf_future"].as<double>();
+        if (config["max_lidar_buffer"])
+            m_node_config.max_lidar_buffer = config["max_lidar_buffer"].as<int>();
         if (config["lidar_body_box"])
         {
             m_node_config.lidar_body_box = config["lidar_body_box"].as<std::vector<double>>();
@@ -233,6 +239,21 @@ public:
         }
         m_state_data.lidar_buffer.emplace_back(timestamp, cloud);
         m_state_data.last_lidar_time = timestamp;
+
+        // 처리가 밀렸으면 오래된 스캔을 버림. 버린 스캔 구간은 다음 스캔의 IMU 전파로 이어짐 (IMU 는 버리지 않음)
+        const size_t max_buf = m_node_config.max_lidar_buffer > 0 ? static_cast<size_t>(m_node_config.max_lidar_buffer) : 0;
+        if (max_buf > 0 && m_state_data.lidar_buffer.size() > max_buf)
+        {
+            const size_t drop = m_state_data.lidar_buffer.size() - max_buf;
+            for (size_t i = 0; i < drop; ++i)
+                m_state_data.lidar_buffer.pop_front();
+            // 맨 앞 스캔을 패키지로 잡아 두고 IMU 를 기다리던 중이면 그 스캔도 버려졌으므로 다시 잡게 함
+            m_state_data.lidar_pushed = false;
+            m_dropped_scans += drop;
+            RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+                                 "LIO 처리가 늦어 오래된 라이다 스캔을 버림 (지금까지 %zu개, max_lidar_buffer=%d)",
+                                 m_dropped_scans, m_node_config.max_lidar_buffer);
+        }
     }
 
     bool syncPackage()
@@ -460,6 +481,7 @@ private:
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr m_odom_pub;
 
     rclcpp::TimerBase::SharedPtr m_timer;
+    size_t m_dropped_scans = 0;
     StateData m_state_data;
     SyncPackage m_package;
     NodeConfig m_node_config;

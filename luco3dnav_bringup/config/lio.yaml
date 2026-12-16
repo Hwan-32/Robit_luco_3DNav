@@ -23,6 +23,10 @@ lidar_deskew: true
 lidar_time_offset: 0.01
 # 휠 모드(wheel_odom:=true) lio_world -> odom TF 를 스캔 시각 + odom_tf_future 초로 발행 (Nav2 현재 시각 조회 "미래 요청" 오류 방지, AMCL 방식)
 odom_tf_future: 0.2
+# 처리 못 한 스캔 대기열 최대 길이 (2026-12-16). 넘치면 오래된 스캔부터 버리고 최신 스캔 처리. 0 = 무제한(원본)
+#   로봇 PC 에서 차선 노드까지 같이 돌 때 스캔 처리가 0.1 s 를 넘어 대기열이 쌓여 위치 TF 가 약 1 s 늦었고,
+#   Nav2 controller 가 "Transform data too old (map -> odom)" 로 목표를 바로 취소했음 (transform_tolerance 0.5)
+max_lidar_buffer: 2
 lidar_filter_num: 3
 lidar_min_range: 0.3
 # 로봇 몸체 상자 [x_min, x_max, y_min, y_max] (라이다 좌표, 라이다 축 = 로봇 축) 안 점 제거 (2026-11-30).
