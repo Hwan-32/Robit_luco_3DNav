@@ -72,7 +72,7 @@ def nodes(context):
     out = [
         # 정면 = 카메라 쪽: 수동 조작(/front/cmd_vel)과 GUI 표시용. Nav2 는 라이다 쪽을 앞세워 달림
         Node(package='luco3dnav_navigation', executable='front_drive.py', name='front_drive', output='screen',
-             parameters=[sim, {'cmd_out': lc('cmd_vel_out')}]),
+             parameters=[sim, {'cmd_out': lc('cmd_vel_out')}], condition=IfCondition(lc('front_drive'))),
         # 로봇 몸체(외곽+0.2 m) 상자 안 점 제거 -> /fastlio2/body_cloud_nav (costmap, collision_monitor 입력)
         Node(package='luco3dnav_navigation', executable='body_filter.py', name='body_filter', output='screen',
              parameters=[sim]),
@@ -124,6 +124,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_static_tf', default_value='true'),
         DeclareLaunchArgument('imu_port', default_value='/dev/ebimu'),
         DeclareLaunchArgument('use_rviz', default_value='true'),
+        DeclareLaunchArgument('front_drive', default_value='true',
+                              description='false: front_drive 를 따로 켜 둔 경우 (bringup_luco nav_on_demand, 미션 노드가 이 launch 를 띄울 때)'),
         DeclareLaunchArgument('rviz_only', default_value='false', description='true: RViz 만 (개발 PC 원격 보기)'),
 
         GroupAction(condition=not_rviz_only, actions=[

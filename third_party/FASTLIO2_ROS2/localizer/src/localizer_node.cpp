@@ -42,6 +42,7 @@ struct NodeState
     bool localize_success = false;
     rclcpp::Time last_send_tf_time = rclcpp::Clock().now();
     builtin_interfaces::msg::Time last_message_time;
+    builtin_interfaces::msg::Time last_sent_tf_stamp;
     CloudType::Ptr last_cloud = std::make_shared<CloudType>();
     M3D last_r;                          // localmap_body_r
     V3D last_t;                          // localmap_body_t
@@ -119,7 +120,10 @@ public:
 
         if (!update_tf)
         {
-            sendBroadCastTF(m_state.last_message_time);
+            // 새 스캔이 왔을 때만 TF 를 다시 냄 (2026-12-16). 원본은 10 ms 마다 같은 시각 TF 를 내서
+            // /tf 를 받는 모든 노드(Nav2 등)가 100 Hz 로 깨어났음
+            if (rclcpp::Time(m_state.last_message_time) != rclcpp::Time(m_state.last_sent_tf_stamp))
+                sendBroadCastTF(m_state.last_message_time);
             return;
         }
 
@@ -192,6 +196,7 @@ public:
 
     void sendBroadCastTF(builtin_interfaces::msg::Time &time)
     {
+        m_state.last_sent_tf_stamp = time;
         geometry_msgs::msg::TransformStamped transformStamped;
         transformStamped.header.frame_id = m_config.map_frame;
         transformStamped.child_frame_id = m_config.local_frame;

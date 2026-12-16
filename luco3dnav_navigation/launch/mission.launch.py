@@ -13,6 +13,9 @@ with_nav:=auto (기본): Nav2(bt_navigator)가 이미 떠 있으면(bringup_luco
                        없으면 navigation.launch.py(위치추정 + Nav2)도 같이 띄움. true/false 로 강제.
   스택을 같이 띄워야 하는데 Nav2/위치추정/센서 노드가 하나라도 이미 있으면 에러로 멈춤 (true 로 강제해도).
   두 벌이 뜨면 controller_server 가 목표를 거부하고 IMU 시리얼 포트도 겹침 (2026-12-09 bag). false 는 검사 안 함.
+nav_on_demand:=true (bringup_luco 기본): 위치추정 + Nav2 를 미리 띄우지 않고, 미션 노드가 출발할 때 띄우고 끝나면 끔
+  (FAST-LIO + localizer + Nav2 가 대기 중에도 로봇 PC CPU 약 60% 를 썼음, 2026-12-16). 센서 드라이버와 front_drive 는
+  안 띄우므로(use_sensors:=false front_drive:=false) bringup 이 늘 켜 둬야 함. with_nav 는 안 봄.
 wait_start:=true : 미리 띄워 두고 /mission/start (std_srvs/Trigger) 호출 때 출발. 끝난 뒤 다시 호출하면 다시 출발.
 """
 import glob
@@ -101,7 +104,15 @@ def nodes(context):
     out = []
     if local_procs({'mission.py'}):
         raise RuntimeError('[mission] 미션 노드가 이미 떠 있음 (bringup_luco). GUI 의 START 또는 /mission/start 로 출발')
-    if need_nav(lc('with_nav').lower(), lc('use_sensors').lower() == 'true'):
+    on_demand = lc('nav_on_demand').lower() == 'true'
+    stack_cmd = ['']
+    if on_demand:
+        # 미션 노드가 출발할 때 실행. 센서/front_drive/로봇 모델은 bringup 이 줌 -> use_sim_time 은 직접 false
+        stack_cmd = ['ros2', 'launch', 'luco3dnav_navigation', 'navigation.launch.py',
+                     f"map:={lc('map')}", f"wheel_odom:={lc('wheel_odom')}",
+                     f"use_description:={lc('use_description')}", f"use_static_tf:={lc('use_static_tf')}",
+                     'use_sensors:=false', 'use_sim_time:=false', 'front_drive:=false', 'use_rviz:=false']
+    elif need_nav(lc('with_nav').lower(), lc('use_sensors').lower() == 'true'):
         out.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'navigation.launch.py')),
             launch_arguments={'map': lc('map'), 'wheel_odom': lc('wheel_odom'), 'use_sensors': lc('use_sensors'),
@@ -115,6 +126,8 @@ def nodes(context):
                                  'wait_start': lc('wait_start').lower() == 'true',
                                  'localize_timeout': float(lc('localize_timeout')),
                                  'goal_retries': int(lc('goal_retries')),
+                                 'stack_cmd': stack_cmd,
+                                 'stack_idle_stop': float(lc('stack_idle_stop')),
                                  'use_sim_time': lc('use_sensors').lower() != 'true'}]))
     return out
 
@@ -128,6 +141,10 @@ def generate_launch_description():
                               description='true: /mission/start 호출 때 출발'),
         DeclareLaunchArgument('localize_timeout', default_value='120.0'),
         DeclareLaunchArgument('goal_retries', default_value='2'),
+        DeclareLaunchArgument('nav_on_demand', default_value='false',
+                              description='true: 위치추정 + Nav2 를 출발할 때 띄우고 끝나면 끔 (센서는 따로 켜 둘 것)'),
+        DeclareLaunchArgument('stack_idle_stop', default_value='300.0',
+                              description='nav_on_demand: PRECHECK 만 하고 이 초 동안 다음 요청 없으면 끔'),
         # 아래는 with_nav 일 때 navigation.launch.py 로 (기본값 = 로봇에서 bringup_luco 와 같이 쓸 때)
         DeclareLaunchArgument('map', default_value=''),
         DeclareLaunchArgument('wheel_odom', default_value='true'),

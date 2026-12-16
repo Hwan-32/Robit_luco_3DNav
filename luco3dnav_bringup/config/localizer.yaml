@@ -3,7 +3,9 @@ cloud_topic: /fastlio2/body_cloud
 odom_topic: /fastlio2/lio_odom
 map_frame: map
 local_frame: lio_world    # 실제로는 lio_odom header.frame_id 를 씀
-update_hz: 10.0
+# ICP 보정 주기 (2026-12-16 10 -> 5). map -> lio_world 보정은 천천히 변하고, TF 자체는 스캔마다 최신 시각으로 냄.
+#   bag 시험(개발 PC): localizer CPU 지도 KD-tree 고정 35 -> 17 %, 5 Hz 로 더 줄임
+update_hz: 5.0
 # map -> lio_world TF 를 마지막 스캔 시각 + tf_future 초로 발행 (Nav2 현재 시각 조회 "미래 요청" 오류 방지, AMCL 방식)
 tf_future: 0.2
 

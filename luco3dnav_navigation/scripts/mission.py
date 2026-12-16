@@ -12,12 +12,20 @@
      waiting_start -> localizing -> waiting_nav -> navigating <i>/<n> <이름> -> succeeded | failed: <이유>
      한 단계만 실행했으면 succeeded <단계> (예: succeeded PRECHECK)
    /mission/cancel (std_srvs/Trigger) 로 중간에 멈춤 (현재 목표 취소).
+5. stack_cmd 가 있으면 (bringup_luco 기본, nav_on_demand:=true) 위치추정 + Nav2 (FAST-LIO, localizer, Nav2) 를
+   출발할 때 이 명령으로 띄우고 끝나면 끔 (2026-12-16, 대기 중 CPU 60% 절약). 센서 드라이버와 front_drive 는 bringup 이 늘 켬.
+   PRECHECK 만 성공했으면 NAV_TO_ZONE 을 위해 켜 둠 (stack_idle_stop 초 동안 다음 요청이 없으면 끔).
+   Nav2 가 이미 떠 있으면(따로 띄운 경우) 그걸 쓰고 끄지 않음.
 
 goals_file 형식 (map 좌표, 기준 지도가 바뀌면 다시 잡아야 함):
   goals:
     - {name: door, x: 1.0, y: 2.0, yaw_deg: 90}
 """
+import ctypes
 import math
+import os
+import signal
+import subprocess
 import threading
 import time
 
@@ -60,6 +68,10 @@ class Mission(Node):
         self.retries = dp('goal_retries', 2).value
         self.frame = dp('frame', 'map').value
         self.goals = load_goals(self.goals_file)
+        self.stack_cmd = [a for a in dp('stack_cmd', ['']).value if a]
+        self.stack_idle_stop = dp('stack_idle_stop', 300.0).value
+        self.stack = None               # 이 노드가 띄운 위치추정 + Nav2 (subprocess.Popen)
+        self.stack_idle_since = None
 
         cb = ReentrantCallbackGroup()
         self.status_pub = self.create_publisher(
@@ -84,6 +96,51 @@ class Mission(Node):
         names = ', '.join(f"{g['name']}({g['x']:.2f}, {g['y']:.2f}, {math.degrees(g['yaw']):.0f}도)"
                           for g in self.goals)
         self.get_logger().info(f'목표 {len(self.goals)}개 ({self.goals_file}): {names}')
+
+    # ---- 위치추정 + Nav2 를 미션 때만 ----
+    def stack_running(self):
+        return self.stack is not None and self.stack.poll() is None
+
+    def stack_error(self):
+        """이 노드가 띄운 스택이 혼자 끝나 버렸으면 그 이유"""
+        if self.stack is not None and self.stack.poll() is not None:
+            return f'위치추정 + Nav2 launch 가 끝나 버림 (코드 {self.stack.returncode}, 위 로그 확인)'
+        return None
+
+    def start_stack(self):
+        if not self.stack_cmd or self.stack_running():
+            return
+        self.stack = None
+        if any(n == 'bt_navigator' for n, _ in self.get_node_names_and_namespaces()):
+            self.get_logger().info('Nav2 가 이미 떠 있음 -> 그걸 씀 (이 노드가 끄지 않음)')
+            return
+        self.get_logger().info('위치추정 + Nav2 켬: ' + ' '.join(self.stack_cmd))
+
+        def child_setup():
+            # 미션 노드가 어떻게 죽든(SIGKILL 포함) launch 도 SIGINT 를 받아 같이 끝남 (PR_SET_PDEATHSIG = 1)
+            ctypes.CDLL('libc.so.6', use_errno=True).prctl(1, signal.SIGINT)
+        self.stack = subprocess.Popen(self.stack_cmd, start_new_session=True, preexec_fn=child_setup)
+
+    def stop_stack(self, why=''):
+        p, self.stack, self.stack_idle_since = self.stack, None, None
+        if p is None or p.poll() is not None:
+            return
+        self.get_logger().info(f'위치추정 + Nav2 끔{" (" + why + ")" if why else ""}')
+        # ros2 launch 는 SIGINT 를 받으면 자식 노드들을 차례로 끔. 안 끝나면 SIGTERM, 그래도 남으면 그룹째 SIGKILL
+        for sig, wait in ((signal.SIGINT, 20.0), (signal.SIGTERM, 5.0)):
+            try:
+                p.send_signal(sig)
+                p.wait(timeout=wait)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+            except ProcessLookupError:
+                break
+        try:
+            os.killpg(p.pid, signal.SIGKILL)       # 남은 자식 노드 정리 (다 끝났으면 ProcessLookupError)
+        except (ProcessLookupError, PermissionError):
+            pass
+        p.wait()
 
     # ------------------------------------------------------------------
     def status(self, s, warn=False):
@@ -122,9 +179,16 @@ class Mission(Node):
     def wait_localized(self):
         self.status('localizing')
         end = time.time() + self.loc_timeout
-        if not self.check.wait_for_service(timeout_sec=self.loc_timeout):
-            return '/localizer/relocalize_check 서비스 없음 (localizer 안 뜸?)'
+        while not self.check.wait_for_service(timeout_sec=1.0):
+            if self.stack_error():
+                return self.stack_error()
+            if self.cancelled:
+                return '취소됨'
+            if time.time() > end:
+                return '/localizer/relocalize_check 서비스 없음 (localizer 안 뜸?)'
         while time.time() < end and not self.cancelled:
+            if self.stack_error():
+                return self.stack_error()
             f = self.check.call_async(self.IsValid.Request(code=0))
             if self.wait(f, 2.0) and f.result().valid:
                 return None
@@ -142,6 +206,8 @@ class Mission(Node):
         # -> 위치추정이 끝난 지금(TF 있음) 일정 시간 안 되면 lifecycle_manager 에 RESET -> STARTUP 다시 요청
         t_restart = time.time() + self.restart_after
         while time.time() < end and not self.cancelled:
+            if self.stack_error():
+                return self.stack_error()
             f = self.nav_active.call_async(Trigger.Request())
             if self.wait(f, 2.0) and f.result().success:
                 return None
@@ -221,10 +287,22 @@ class Mission(Node):
         return None
 
     def run_steps(self, names):
+        if 'PRECHECK' in names:         # NAV_TO_ZONE 만이면 PRECHECK 때 켠 스택을 씀 (없으면 ready_error 로 실패)
+            self.status('localizing')   # GUI 가 이 상태부터 라이다 점을 받음. 스택이 뜨는 몇 초도 위치추정으로 봄
+            self.start_stack()
+        self.stack_idle_since = None
+        err = None
         for name in names:
             err = '취소됨' if self.cancelled else self.steps[name]()
             if err:
-                return self.status(f'failed: {err}', warn=True)
+                break
+        # PRECHECK 만 성공했으면 곧 NAV_TO_ZONE 이 올 테니 켜 둠. 그 밖에는 끝났으니 끔
+        if err is None and names == ['PRECHECK']:
+            self.stack_idle_since = time.time()
+        else:
+            self.stop_stack('미션 끝' if err is None else '미션 실패/취소')
+        if err:
+            return self.status(f'failed: {err}', warn=True)
         self.status('succeeded' if len(names) == len(self.steps) else f'succeeded {names[0]}')
 
     def run(self):
@@ -235,6 +313,10 @@ class Mission(Node):
             if self.request is not None:
                 self.run_steps(self.request)    # 마지막 상태(succeeded / failed)는 다음 출발까지 그대로 둠
                 self.request = None
+            elif self.stack_idle_since is not None and time.time() - self.stack_idle_since > self.stack_idle_stop:
+                self.stop_stack(f'PRECHECK 뒤 {self.stack_idle_stop:.0f}초 동안 다음 요청 없음')
+            elif self.cancelled and self.stack_idle_since is not None:
+                self.stop_stack('취소')
             time.sleep(0.1)
 
 
@@ -251,6 +333,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        node.stop_stack('미션 노드 종료')
         node.destroy_node()
         rclpy.try_shutdown()
 

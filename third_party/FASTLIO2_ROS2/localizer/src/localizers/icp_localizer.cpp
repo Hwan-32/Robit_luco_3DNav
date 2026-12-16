@@ -38,6 +38,15 @@ bool ICPLocalizer::loadMap(const std::string &path)
     {
         pcl::copyPointCloud(*cloud, *m_rough_tgt);
     }
+    // 지도 KD-tree 를 여기서 한 번만 만들고 ICP 에 고정 (force_no_recompute = true -> align 때 다시 안 만듦)
+    m_rough_tree.reset(new pcl::search::KdTree<PointType>);
+    m_rough_tree->setInputCloud(m_rough_tgt);
+    m_rough_icp.setInputTarget(m_rough_tgt);
+    m_rough_icp.setSearchMethodTarget(m_rough_tree, true);
+    m_refine_tree.reset(new pcl::search::KdTree<PointType>);
+    m_refine_tree->setInputCloud(m_refine_tgt);
+    m_refine_icp.setInputTarget(m_refine_tgt);
+    m_refine_icp.setSearchMethodTarget(m_refine_tree, true);
     return true;
 }
 void ICPLocalizer::setInput(const CloudType::Ptr &cloud)
@@ -72,13 +81,11 @@ bool ICPLocalizer::align(M4F &guess)
         return false;
     m_rough_icp.setMaximumIterations(m_config.rough_max_iteration);
     m_rough_icp.setInputSource(m_rough_inp);
-    m_rough_icp.setInputTarget(m_rough_tgt);
     m_rough_icp.align(*aligned_cloud, guess);
     if (!m_rough_icp.hasConverged() || m_rough_icp.getFitnessScore() > m_config.rough_score_thresh)
         return false;
     m_refine_icp.setMaximumIterations(m_config.refine_max_iteration);
     m_refine_icp.setInputSource(m_refine_inp);
-    m_refine_icp.setInputTarget(m_refine_tgt);
     m_refine_icp.align(*aligned_cloud, m_rough_icp.getFinalTransformation());
     if (!m_refine_icp.hasConverged() || m_refine_icp.getFitnessScore() > m_config.refine_score_thresh)
         return false;
