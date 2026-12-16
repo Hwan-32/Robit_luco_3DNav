@@ -17,6 +17,14 @@
    PRECHECK 만 성공했으면 NAV_TO_ZONE 을 위해 켜 둠 (stack_idle_stop 초 동안 다음 요청이 없으면 끔).
    Nav2 가 이미 떠 있으면(따로 띄운 경우) 그걸 쓰고 끄지 않음.
 
+6. GOTO (GUI 지도에서 찍은 곳으로, 미션 목록과 별개. wait_start:=true 일 때만):
+   /mission/goto/start (Trigger) -> 위치추정 + Nav2 켜고 준비되면 상태 goto ready
+   /mission/goto (geometry_msgs/PoseStamped, map) 로 목표를 받으면 이동. yaw 는 도착했을 때 정면(카메라 쪽) 방향
+   (Nav2 에는 +180도 해서 보냄). 이동 중 새 목표가 오면 그쪽으로 바꿈. 도착하면 스택을 끄고 끝.
+   상태는 /mission/status 에 앞에 'goto ' 를 붙여 냄: goto localizing -> goto waiting_nav -> goto ready
+     -> goto navigating (x, y) -> goto succeeded | goto failed: <이유>.  /mission/cancel 로 취소.
+   goto ready 에서 stack_idle_stop 초 동안 목표가 없으면 끔.
+
 goals_file 형식 (map 좌표, 기준 지도가 바뀌면 다시 잡아야 함):
   goals:
     - {name: door, x: 1.0, y: 2.0, yaw_deg: 90}
@@ -81,10 +89,15 @@ class Mission(Node):
         self.lock = threading.Lock()
         self.cancelled = False
         self.goal_handle = None
+        self.prefix = ''                # 상태 앞에 붙는 말 (GOTO 중 'goto ')
+        self.goto_pose = None           # GOTO 목표 {'x', 'y', 'yaw'(Nav2 = 라이다 쪽)}
+        self.goto_seq = 0               # 새 목표가 올 때마다 +1 (이동 중 목표 바꾸기)
         if self.wait_start:
             self.add_start('/mission/start', list(self.steps), cb)
             for name in self.steps:
                 self.add_start(f'/mission/step/{name.lower()}', [name], cb)
+            self.add_start('/mission/goto/start', ['GOTO'], cb)
+            self.create_subscription(PoseStamped, '/mission/goto', self.on_goto, 1, callback_group=cb)
         self.create_service(Trigger, '/mission/cancel', self.on_cancel, callback_group=cb)
         from interface.srv import IsValid
         self.IsValid = IsValid
@@ -144,6 +157,7 @@ class Mission(Node):
 
     # ------------------------------------------------------------------
     def status(self, s, warn=False):
+        s = self.prefix + s
         self.status_pub.publish(String(data=s))
         if warn:        # rclpy: 한 줄에서 로그 등급을 바꿔 부르면 ValueError -> 따로 호출
             self.get_logger().warn(s)
@@ -156,10 +170,28 @@ class Mission(Node):
                 res.success = self.request is None
                 if res.success:
                     self.cancelled = False      # 대기 중에 들어온 취소는 다음 출발에 영향 없음
+                    self.goto_pose = None
                     self.request = names
             res.message = ('시작: ' + ' -> '.join(names)) if res.success else '이미 실행 중'
             return res
         self.create_service(Trigger, service, on_start, callback_group=cb)
+
+    def on_goto(self, msg):
+        with self.lock:
+            if self.request != ['GOTO']:
+                self.get_logger().warn('GOTO 목표 무시: GOTO 모드가 아님 (/mission/goto/start 먼저, 미션 중이면 끝난 뒤)')
+                return
+            if msg.header.frame_id and msg.header.frame_id != self.frame:
+                self.get_logger().warn(f'GOTO 목표 무시: frame {msg.header.frame_id} (기대 {self.frame})')
+                return
+            q = msg.pose.orientation
+            front = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+            # 받은 yaw = 정면(카메라 쪽). Nav2 는 라이다 쪽(base_footprint +x)을 앞세우므로 +180도
+            self.goto_pose = {'name': 'goto', 'x': msg.pose.position.x, 'y': msg.pose.position.y,
+                              'yaw': math.atan2(math.sin(front + math.pi), math.cos(front + math.pi))}
+            self.goto_seq += 1
+        self.get_logger().info(f'GOTO 목표: ({msg.pose.position.x:.2f}, {msg.pose.position.y:.2f}), '
+                               f'정면 {math.degrees(front):.0f}도')
 
     def on_cancel(self, req, res):
         self.cancelled = True
@@ -221,7 +253,8 @@ class Mission(Node):
         return '취소됨' if self.cancelled else \
             f'Nav2 가 {self.nav_timeout:.0f}초 안에 active 가 안 됨 (lifecycle_manager_navigation 로그 확인, TF?)'
 
-    def go(self, g):
+    def go(self, g, abort=None):
+        """abort: 주행 중 계속 부르는 함수. True 를 돌려주면 목표를 취소 (GOTO 목표 바꾸기)"""
         msg = NavigateToPose.Goal()
         p = PoseStamped()
         p.header.frame_id = self.frame
@@ -235,6 +268,9 @@ class Mission(Node):
         self.goal_handle = f.result()
         rf = self.goal_handle.get_result_async()
         while not rf.done():
+            if abort is not None and abort():
+                self.goal_handle.cancel_goal_async()
+                abort = None
             time.sleep(0.1)
         self.goal_handle = None
         st = rf.result().status
@@ -286,6 +322,58 @@ class Mission(Node):
                 return f"{g['name']} 도착 실패 ({err})"
         return None
 
+    def goto_loop(self):
+        """GOTO: 목표를 기다렸다가 이동. 이동 중 새 목표가 오면 바꿈. 성공하면 None"""
+        end = time.time() + self.stack_idle_stop
+        shown_ready = False
+        tries = 0
+        while True:
+            if self.cancelled:
+                return '취소됨'
+            if self.stack_error():
+                return self.stack_error()
+            with self.lock:
+                g, seq = self.goto_pose, self.goto_seq
+            if g is None:
+                if not shown_ready:
+                    self.status('ready')
+                    shown_ready = True
+                if time.time() > end:
+                    return f'{self.stack_idle_stop:.0f}초 동안 목표 입력 없음'
+                time.sleep(0.1)
+                continue
+            self.status(f"navigating ({g['x']:.2f}, {g['y']:.2f})" + (f' (재시도 {tries})' if tries else ''))
+            err = self.go(g, abort=lambda: self.goto_seq != seq)
+            if self.goto_seq != seq:            # 새 목표 -> 그쪽으로
+                tries = 0
+                continue
+            if err is None:
+                return None
+            if self.cancelled:
+                return '취소됨'
+            tries += 1
+            if tries > self.retries:
+                return f'도착 실패 ({err})'
+            self.get_logger().warn(f'GOTO: {err} -> 다시')
+            time.sleep(3.0)
+
+    def run_goto(self):
+        self.prefix = 'goto '
+        try:
+            self.status('localizing')
+            self.start_stack()
+            self.stack_idle_since = None
+            err = self.precheck()
+            if err is None:
+                err = self.goto_loop()
+            self.stop_stack('GOTO 도착' if err is None else 'GOTO 실패/취소')
+            if err:
+                self.status(f'failed: {err}', warn=True)
+            else:
+                self.status('succeeded')
+        finally:
+            self.prefix = ''
+
     def run_steps(self, names):
         run = list(names)
         if self.stack_cmd and 'PRECHECK' not in run and not self.stack_running():
@@ -315,7 +403,10 @@ class Mission(Node):
             return self.run_steps(list(self.steps))
         self.status('waiting_start')
         while rclpy.ok():
-            if self.request is not None:
+            if self.request == ['GOTO']:
+                self.run_goto()
+                self.request = None
+            elif self.request is not None:
                 self.run_steps(self.request)    # 마지막 상태(succeeded / failed)는 다음 출발까지 그대로 둠
                 self.request = None
             elif self.stack_idle_since is not None and time.time() - self.stack_idle_since > self.stack_idle_stop:

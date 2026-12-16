@@ -40,6 +40,18 @@ ros2 topic echo /mission/status      # localizing -> waiting_nav -> navigating i
 ros2 service call /mission/cancel std_srvs/srv/Trigger
 ```
 
+**GOTO (GUI 지도에서 찍은 곳으로, 미션 목록과 별개)**: GUI 의 `GOTO` 버튼. 직접 할 때는:
+
+```bash
+ros2 service call /mission/goto/start std_srvs/srv/Trigger   # 위치추정 + Nav2 켬 -> /mission/status: goto ready
+ros2 topic pub --once /mission/goto geometry_msgs/msg/PoseStamped \
+  "{header: {frame_id: map}, pose: {position: {x: 1.0, y: 2.0}, orientation: {w: 1.0}}}"   # 로봇이 바로 움직임
+```
+
+- 목표 yaw 는 도착했을 때 **정면(카메라 쪽)** 방향 (Nav2 에는 +180도로 보냄). 이동 중 새 목표가 오면 그쪽으로 바꿈
+- 도착하면 위치추정 + Nav2 를 끄고 `goto succeeded`. 상태는 `goto localizing -> goto waiting_nav -> goto ready -> goto navigating (x, y) -> goto succeeded | goto failed: ..`
+- `/mission/cancel` 로 취소. `goto ready` 에서 `stack_idle_stop` 초 동안 목표가 없으면 끔. 미션 중에 온 목표는 무시
+
 - 스택을 같이 띄워야 하는데 Nav2/위치추정/센서 노드가 일부라도 이미 떠 있으면 두 벌이 되지 않게 에러로 멈춘다 (`with_nav:=true` 여도). `with_nav:=false` 는 검사 없이 미션 노드만.
 - 목표 좌표는 map 좌표(기준 지도 maps/nav). 로봇을 그 자리에 두고 `ros2 run tf2_ros tf2_echo map base_footprint` 로 읽어 yaml 에 적는다.
 - 위치추정 성공 판정 = `/localizer/relocalize_check` valid. Nav2 가 TF 전에 기동해 "Aborting bringup" 으로 멈춰 있으면
