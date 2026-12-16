@@ -108,8 +108,9 @@ def nodes(context):
     stack_cmd = ['']
     if on_demand:
         # 미션 노드가 출발할 때 실행. 센서/front_drive/로봇 모델은 bringup 이 줌 -> use_sim_time 은 직접 false
+        # 빈 값(map:=)은 ros2 launch 가 "malformed launch argument" 로 바로 끝남 -> 값 있을 때만
         stack_cmd = ['ros2', 'launch', 'luco3dnav_navigation', 'navigation.launch.py',
-                     f"map:={lc('map')}", f"wheel_odom:={lc('wheel_odom')}",
+                     *([f"map:={lc('map')}"] if lc('map') else []), f"wheel_odom:={lc('wheel_odom')}",
                      f"use_description:={lc('use_description')}", f"use_static_tf:={lc('use_static_tf')}",
                      'use_sensors:=false', 'use_sim_time:=false', 'front_drive:=false', 'use_rviz:=false']
     elif need_nav(lc('with_nav').lower(), lc('use_sensors').lower() == 'true'):
