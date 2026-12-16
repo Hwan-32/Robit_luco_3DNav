@@ -287,12 +287,17 @@ class Mission(Node):
         return None
 
     def run_steps(self, names):
-        if 'PRECHECK' in names:         # NAV_TO_ZONE 만이면 PRECHECK 때 켠 스택을 씀 (없으면 ready_error 로 실패)
+        run = list(names)
+        if self.stack_cmd and 'PRECHECK' not in run and not self.stack_running():
+            # 스택이 꺼져 있는데 NAV_TO_ZONE 만 누름 -> PRECHECK(켜기 + 위치추정 + Nav2 준비)부터 (2026-12-16 GUI 단계 버튼)
+            self.get_logger().info('위치추정 + Nav2 가 꺼져 있음 -> PRECHECK 부터')
+            run = ['PRECHECK'] + run
+        if 'PRECHECK' in run:
             self.status('localizing')   # GUI 가 이 상태부터 라이다 점을 받음. 스택이 뜨는 몇 초도 위치추정으로 봄
             self.start_stack()
         self.stack_idle_since = None
         err = None
-        for name in names:
+        for name in run:
             err = '취소됨' if self.cancelled else self.steps[name]()
             if err:
                 break
