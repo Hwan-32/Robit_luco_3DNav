@@ -8,4 +8,4 @@ goals:
 # GOSTART 시작점 (GUI GOSTART 버튼 -> /mission/gostart/start). 위 goals 와 같은 좌표 / yaw_deg 기준.
 # null 이면 GOSTART 를 거부. 누를 때마다 다시 읽으므로 고친 뒤 mission 노드를 다시 띄울 필요 없음
 # (설치본을 읽음: --symlink-install 이 아니면 고친 뒤 colcon build)
-start: {x: -7.121, y: -4.825, yaw_deg: -72.1}   # 2026-12-17 실측 3회 평균 (위치추정 수렴 뒤 tf2_echo map base_footprint)
+start: {x: -7.121, y: -4.825, yaw_deg: -69.1}   # 2026-12-17 실측 3회 평균 (yaw -72.1) 에서 왼쪽 3도 보정 (위치추정 수렴 뒤 tf2_echo map base_footprint)
