@@ -4,3 +4,8 @@
 # yaw_deg: 도착했을 때 라이다 쪽(base_footprint +x) 방향 (map x축 기준, 반시계 +). 정면(카메라)은 그 반대 = yaw_deg + 180
 goals:
   - {name: goal1, x: 5.20, y: -0.21, yaw_deg: -58.0}   # 2026-12-04 로봇 실제 위치 (tf2_echo map base_footprint)
+
+# GOSTART 시작점 (GUI GOSTART 버튼 -> /mission/gostart/start). 위 goals 와 같은 좌표 / yaw_deg 기준.
+# null 이면 GOSTART 를 거부. 누를 때마다 다시 읽으므로 고친 뒤 mission 노드를 다시 띄울 필요 없음
+# (설치본을 읽음: --symlink-install 이 아니면 고친 뒤 colcon build)
+start: {x: null, y: null, yaw_deg: null}
