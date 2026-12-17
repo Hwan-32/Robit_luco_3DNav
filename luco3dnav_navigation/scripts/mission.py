@@ -27,6 +27,11 @@
 7. GOSTART (시작점으로, wait_start:=true 일 때만): /mission/gostart/start (Trigger) -> GOTO 와 같은데 목표가
    goals_file 의 start: {x, y, yaw_deg} 로 미리 정해져 있음 (준비되면 바로 이동, 상태도 'goto ...').
    누를 때마다 파일을 다시 읽음 (좌표를 고친 뒤 노드를 다시 띄울 필요 없음). start 가 없거나 null 이면 거부.
+   Nav2 가 도착(허용 25 cm, 약 17도)하면 정밀 정렬을 이어서 함 (align_*, 2026-12-17):
+   map->base_footprint TF 를 보면서 짧게 끊어 직진/제자리 회전 -> 위치 align_xy_tol, 방향 align_yaw_tol_deg 안으로.
+   바퀴 문턱(작은 명령은 안 움직임) 때문에 매번 '명령한 만큼 실제로 얼마나 움직였는지'를 재서 다음 명령 길이를 고침.
+   명령은 align_cmd_topic(collision_monitor 입력)으로 보내 충돌 감시와 drive_guard 를 그대로 거침.
+   정렬 중 상태: goto navigating (x, y) 정렬 ... (GUI 는 navigating 으로 봄). 시간 안에 못 맞추면 경고만 하고 성공 처리.
 
 goals_file 형식 (map 좌표, 기준 지도가 바뀌면 다시 잡아야 함):
   goals:
@@ -44,7 +49,7 @@ import time
 import rclpy
 import yaml
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, TwistStamped
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import ManageLifecycleNodes
 from rclpy.action import ActionClient
@@ -74,7 +79,12 @@ def load_start(path):
         s = (yaml.safe_load(f) or {}).get('start') or {}
     if any(s.get(k) is None for k in ('x', 'y', 'yaw_deg')):
         return None
-    return {'name': 'start', 'x': float(s['x']), 'y': float(s['y']), 'yaw': math.radians(float(s['yaw_deg']))}
+    return {'name': 'start', 'x': float(s['x']), 'y': float(s['y']), 'yaw': math.radians(float(s['yaw_deg'])),
+            'precise': True}
+
+
+def wrap(a):
+    return math.atan2(math.sin(a), math.cos(a))
 
 
 class Mission(Node):
@@ -93,6 +103,23 @@ class Mission(Node):
         self.stack_idle_stop = dp('stack_idle_stop', 300.0).value
         self.stack = None               # 이 노드가 띄운 위치추정 + Nav2 (subprocess.Popen)
         self.stack_idle_since = None
+        # GOSTART 정밀 정렬 (Nav2 도착 뒤)
+        self.align = dp('align', True).value
+        self.align_xy_tol = dp('align_xy_tol', 0.05).value              # m
+        self.align_yaw_tol = math.radians(dp('align_yaw_tol_deg', 2.0).value)
+        self.align_heading_tol = math.radians(dp('align_heading_tol_deg', 10.0).value)  # 직진 전에 이만큼은 맞춤
+        self.align_max_dist = dp('align_max_dist', 0.6).value            # 이보다 멀면 정렬 안 함 (위치추정 이상 의심)
+        self.align_timeout = dp('align_timeout', 40.0).value
+        self.align_lin = dp('align_linear_speed', 0.2).value             # m/s (drive_guard 최저 바퀴 속도 위)
+        self.align_ang = dp('align_angular_speed', 0.5).value            # rad/s
+        self.align_settle = dp('align_settle', 0.6).value                # 명령 뒤 멈춰서 기다리는 시간
+        # 짧은 명령의 실제 움직임 모델: drive_guard / diff_drive 가 가속 제한(1 m/s², 1 rad/s²)으로 올렸다 내리고,
+        # 바퀴 0.5 rad/s(calibrate_drive 실측 문턱) 아래에서는 안 움직임 -> 차체로 직진 0.058 m/s, 회전 0.16 rad/s
+        self.align_acc = (dp('align_linear_accel', 1.0).value, dp('align_angular_accel', 1.0).value)
+        self.align_dead = (dp('align_linear_dead', 0.058).value, dp('align_angular_dead', 0.16).value)
+        self.base_frame = dp('base_frame', 'base_footprint').value
+        self.align_pub = self.create_publisher(
+            TwistStamped, dp('align_cmd_topic', '/cmd_vel_smoothed').value, 10)
 
         cb = ReentrantCallbackGroup()
         self.status_pub = self.create_publisher(
@@ -385,6 +412,8 @@ class Mission(Node):
                 tries = 0
                 continue
             if err is None:
+                if g.get('precise') and self.align:
+                    return self.fine_align(g)
                 return None
             if self.cancelled:
                 return '취소됨'
@@ -393,6 +422,131 @@ class Mission(Node):
                 return f'도착 실패 ({err})'
             self.get_logger().warn(f'GOTO: {err} -> 다시')
             time.sleep(3.0)
+
+    # ---- GOSTART 정밀 정렬 ----
+    def cmd(self, v, w):
+        m = TwistStamped()
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.header.frame_id = self.base_frame
+        m.twist.linear.x, m.twist.angular.z = float(v), float(w)
+        self.align_pub.publish(m)
+
+    def pulse(self, v, w, dur):
+        """dur 초 동안 (v, w) 를 보내고 align_settle 초 동안 0 (drive_guard 입력이 끊기지 않게 20 Hz)"""
+        end = time.time() + dur
+        while time.time() < end and not self.cancelled:
+            self.cmd(v, w)
+            time.sleep(0.05)
+        end = time.time() + self.align_settle
+        while time.time() < end:
+            self.cmd(0.0, 0.0)
+            time.sleep(0.05)
+
+    def robot_pose(self, buf, n=6):
+        """map 에서 base_footprint (x, y, yaw). n 번 읽어 평균 (위치추정 떨림 줄임). 못 읽으면 None"""
+        sx = sy = sc = ss = 0.0
+        k = 0
+        for _ in range(n * 5):
+            try:
+                t = buf.lookup_transform(self.frame, self.base_frame, rclpy.time.Time())
+            except Exception:
+                time.sleep(0.05)
+                continue
+            q, p = t.transform.rotation, t.transform.translation
+            yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+            sx, sy, sc, ss, k = sx + p.x, sy + p.y, sc + math.cos(yaw), ss + math.sin(yaw), k + 1
+            if k >= n:
+                break
+            time.sleep(0.04)
+        return None if k == 0 else (sx / k, sy / k, math.atan2(ss, sc))
+
+    def fine_align(self, g):
+        """Nav2 도착 뒤 g 에 더 가깝게. 위치 먼저(돌아서 짧게 직진), 그다음 방향. 취소면 '취소됨', 아니면 None"""
+        from tf2_ros import Buffer, TransformListener
+        buf = Buffer()
+        listener = TransformListener(buf, self, spin_thread=False)
+        try:
+            return self._fine_align(g, buf)
+        finally:
+            self.cmd(0.0, 0.0)
+            listener.unregister()
+
+    def _fine_align(self, g, buf):
+        self.pulse(0.0, 0.0, 0.0)
+        time.sleep(0.6)                 # Nav2 velocity_smoother 가 0 으로 내려가고 조용해질 때까지 + TF 받기
+        eff = [0.8, 0.8]                # 실제로 움직인 양 / 모델 (직진, 회전). 매번 고침
+        xy_done = False
+        end = time.time() + self.align_timeout
+        while True:
+            if self.cancelled:
+                return '취소됨'
+            pose = self.robot_pose(buf)
+            if pose is None:
+                self.get_logger().warn(f'정밀 정렬 안 함: TF {self.frame}->{self.base_frame} 없음')
+                return None
+            x, y, yaw = pose
+            dx, dy = g['x'] - x, g['y'] - y
+            dist, yaw_err = math.hypot(dx, dy), wrap(g['yaw'] - yaw)
+            last = f'{dist * 100:.0f} cm, {math.degrees(yaw_err):+.1f}도'
+            if dist > self.align_max_dist:
+                self.get_logger().warn(f'정밀 정렬 안 함: 목표에서 {dist:.2f} m (align_max_dist {self.align_max_dist})')
+                return None
+            # 회전하면서 위치가 조금 밀리는 건 허용 (한 번 맞춘 뒤엔 2 배까지)
+            xy_done = dist <= (2.0 if xy_done else 1.0) * self.align_xy_tol
+            if xy_done:
+                if abs(yaw_err) <= self.align_yaw_tol:
+                    self.get_logger().info(f'정밀 정렬 끝: 남은 오차 {last}')
+                    return None
+            if time.time() > end:
+                self.get_logger().warn(f'정밀 정렬 {self.align_timeout:.0f}초 안에 못 맞춤: 남은 오차 {last}')
+                return None
+            self.status(f"navigating ({g['x']:.2f}, {g['y']:.2f}) 정렬 {last}")
+            if not xy_done:
+                # 앞(라이다 쪽)이든 뒤든 덜 돌아도 되는 쪽으로 직진
+                bearing = math.atan2(dy, dx)
+                e_f, e_b = wrap(bearing - yaw), wrap(bearing + math.pi - yaw)
+                turn, sign = (e_f, 1.0) if abs(e_f) <= abs(e_b) else (e_b, -1.0)
+                if abs(turn) > self.align_heading_tol:
+                    eff[1] = self.move(buf, 1, turn, pose, eff[1])
+                else:
+                    eff[0] = self.move(buf, 0, sign * dist * math.cos(turn), pose, eff[0])
+            else:
+                eff[1] = self.move(buf, 1, yaw_err, pose, eff[1])
+
+    @staticmethod
+    def pulse_amount(T, a, d, P):
+        """T 초 동안 속도 P 를 명령했을 때 움직이는 양 (가속 a 로 올렸다 내림, 속도 d 아래는 안 움직임)"""
+        p = min(a * T, P)
+        if p <= d:
+            return 0.0
+        return (p * p - d * d) / a + P * max(0.0, T - P / a)
+
+    @staticmethod
+    def pulse_time(amount, a, d, P):
+        """pulse_amount 의 역함수"""
+        full = (P * P - d * d) / a
+        if amount >= full:
+            return P / a + (amount - full) / P
+        return math.sqrt(amount * a + d * d) / a
+
+    def move(self, buf, i, amount, pose0, eff):
+        """i = 0 직진(m), 1 회전(rad). eff = 실제/모델 (매번 고쳐서 돌려줌)"""
+        P = self.align_ang if i else self.align_lin
+        a, d = self.align_acc[i], self.align_dead[i]
+        T = min(3.0, self.pulse_time(abs(amount) / eff, a, d, P))
+        speed = math.copysign(P, amount)
+        self.pulse(0.0 if i else speed, speed if i else 0.0, T)
+        pose = self.robot_pose(buf)
+        model = self.pulse_amount(T, a, d, P)
+        if pose is None or model < 1e-3:
+            return eff
+        x0, y0, yaw0 = pose0
+        if i:
+            moved = wrap(pose[2] - yaw0)
+        else:
+            moved = (pose[0] - x0) * math.cos(yaw0) + (pose[1] - y0) * math.sin(yaw0)
+        r = math.copysign(1.0, amount) * moved / model
+        return min(2.0, max(0.2, 0.5 * eff + 0.5 * r))
 
     def run_goto(self):
         self.prefix = 'goto '
