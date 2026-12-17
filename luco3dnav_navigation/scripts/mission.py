@@ -24,10 +24,14 @@
    상태는 /mission/status 에 앞에 'goto ' 를 붙여 냄: goto localizing -> goto waiting_nav -> goto ready
      -> goto navigating (x, y) -> goto succeeded | goto failed: <이유>.  /mission/cancel 로 취소.
    goto ready 에서 stack_idle_stop 초 동안 목표가 없으면 끔.
+7. GOSTART (시작점으로, wait_start:=true 일 때만): /mission/gostart/start (Trigger) -> GOTO 와 같은데 목표가
+   goals_file 의 start: {x, y, yaw_deg} 로 미리 정해져 있음 (준비되면 바로 이동, 상태도 'goto ...').
+   누를 때마다 파일을 다시 읽음 (좌표를 고친 뒤 노드를 다시 띄울 필요 없음). start 가 없거나 null 이면 거부.
 
 goals_file 형식 (map 좌표, 기준 지도가 바뀌면 다시 잡아야 함):
   goals:
     - {name: door, x: 1.0, y: 2.0, yaw_deg: 90}
+  start: {x: 0.0, y: 0.0, yaw_deg: 0}     # GOSTART 시작점 (없어도 됨)
 """
 import ctypes
 import math
@@ -64,6 +68,15 @@ def load_goals(path):
     return goals
 
 
+def load_start(path):
+    """goals_file 의 start: {x, y, yaw_deg} (GOSTART 시작점). 없거나 값이 null 이면 None"""
+    with open(path) as f:
+        s = (yaml.safe_load(f) or {}).get('start') or {}
+    if any(s.get(k) is None for k in ('x', 'y', 'yaw_deg')):
+        return None
+    return {'name': 'start', 'x': float(s['x']), 'y': float(s['y']), 'yaw': math.radians(float(s['yaw_deg']))}
+
+
 class Mission(Node):
     def __init__(self):
         super().__init__('mission')
@@ -98,6 +111,7 @@ class Mission(Node):
                 self.add_start(f'/mission/step/{name.lower()}', [name], cb)
             self.add_start('/mission/goto/start', ['GOTO'], cb)
             self.create_subscription(PoseStamped, '/mission/goto', self.on_goto, 1, callback_group=cb)
+            self.create_service(Trigger, '/mission/gostart/start', self.on_gostart, callback_group=cb)
         self.create_service(Trigger, '/mission/cancel', self.on_cancel, callback_group=cb)
         from interface.srv import IsValid
         self.IsValid = IsValid
@@ -192,6 +206,29 @@ class Mission(Node):
             self.goto_seq += 1
         self.get_logger().info(f'GOTO 목표: ({msg.pose.position.x:.2f}, {msg.pose.position.y:.2f}), '
                                f'정면 {math.degrees(front):.0f}도')
+
+    def on_gostart(self, req, res):
+        """GOSTART: GOTO 를 시작하면서 목표를 goals_file 의 start 로 미리 넣어 둠 (준비되면 goto_loop 가 바로 감)"""
+        try:
+            start = load_start(self.goals_file)
+            why = f'시작점 좌표 미설정 ({self.goals_file} 의 start: x, y, yaw_deg)'
+        except Exception as e:      # 파일이 없거나 yaml 이 깨짐
+            start, why = None, f'시작점 읽기 실패: {e}'
+        with self.lock:
+            if start is None:
+                res.success, res.message = False, why
+            elif self.request is not None:
+                res.success, res.message = False, '이미 실행 중'
+            else:
+                self.cancelled = False
+                self.goto_pose = start
+                self.goto_seq += 1
+                self.request = ['GOTO']
+                res.success = True
+                res.message = (f"시작: GOSTART ({start['x']:.2f}, {start['y']:.2f}, "
+                               f"{math.degrees(start['yaw']):.0f}도)")
+        (self.get_logger().info if res.success else self.get_logger().warn)('GOSTART ' + res.message)
+        return res
 
     def on_cancel(self, req, res):
         self.cancelled = True
