@@ -82,8 +82,8 @@ controller_server:
       PathAlignCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 14.0
-        max_path_occupancy_ratio: 0.05
+        cost_weight: 20.0                 # 2026-12-18: 14 -> 20. 전역 경로(장애물/낮은 물체를 잘 피함)에 더 붙어 가게
+        max_path_occupancy_ratio: 0.3     # 2026-12-18: 0.05 -> 0.3. 경로 점 5% 만 장애물 근처여도 이 critic 이 꺼져서 좁은 곳(지난 bag: 시간의 18~73%)에선 경로를 무시했음
         trajectory_point_step: 4
         threshold_to_consider: 0.5
         offset_from_furthest: 20
@@ -91,13 +91,13 @@ controller_server:
       PathFollowCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 5.0
+        cost_weight: 8.0                  # 2026-12-18: 5 -> 8 (경로 따라가기)
         offset_from_furthest: 5
         threshold_to_consider: 1.4
       PathAngleCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 2.0
+        cost_weight: 4.0                  # 2026-12-18: 2 -> 4 (경로 방향 맞추기)
         offset_from_furthest: 4
         threshold_to_consider: 0.5
         max_angle_to_furthest: 1.0
