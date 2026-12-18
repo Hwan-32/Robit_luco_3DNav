@@ -1,4 +1,6 @@
 # Luco Nav2 설정 (ROS 2 Jazzy). navigation.launch.py 가 읽음.
+# 공통 설정만 여기. 주행 컨트롤러(FollowPath + controller_frequency) 는 controllers/<controller>.yaml,
+# 전역 플래너(GridBased) 는 planners/<planner>.yaml 을 launch 가 이 위에 덮어씀 (2026-12-18)
 #
 # TF:  map -(localizer)-> lio_world -(FAST-LIO)-> [odom -(휠)->] base_footprint
 #      로컬 프레임(아래 "odom")은 launch 가 wheel_odom 에 따라 odom / lio_world 로 바꿔 넣음
@@ -20,6 +22,9 @@ bt_navigator:
     default_server_timeout: 20
     wait_for_service_timeout: 1000
     action_server_result_timeout: 900.0
+    # 기본 BT 복사본: FollowPath 에 goal_checker_id / progress_checker_id 를 명시 (controller_server 에 판정이 2개씩이라)
+    default_nav_to_pose_bt_xml: "$(find-pkg-share luco3dnav_navigation)/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml"
+    default_nav_through_poses_bt_xml: "$(find-pkg-share luco3dnav_navigation)/behavior_trees/navigate_through_poses_w_replanning_and_recovery.xml"
     navigators: ["navigate_to_pose", "navigate_through_poses"]
     navigate_to_pose:
       plugin: "nav2_bt_navigator::NavigateToPoseNavigator"
@@ -33,15 +38,16 @@ controller_server:
   ros__parameters:
     enable_stamped_cmd_vel: true
     odom_topic: /fastlio2/lio_odom
-    controller_frequency: 20.0        # RPP 는 가벼움 (MPPI 때는 10 Hz)
     costmap_update_timeout: 0.30
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.5
     min_theta_velocity_threshold: 0.001
     failure_tolerance: 0.3
-    progress_checker_plugins: ["progress_checker"]
-    goal_checker_plugins: ["general_goal_checker"]
-    controller_plugins: ["FollowPath"]
+    # controller_frequency 와 FollowPath(주행 컨트롤러)는 controllers/<controller>.yaml (navigation.launch.py controller:=rpp|mppi)
+    # 처음 나오는 것이 기본: BT(NavigateToPose)는 FollowPath + progress_checker + general_goal_checker 를 씀
+    progress_checker_plugins: ["progress_checker", "approach_progress_checker"]
+    goal_checker_plugins: ["general_goal_checker", "approach_goal_checker"]
+    controller_plugins: ["FollowPath", "Graceful"]
     use_realtime_priority: false
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
@@ -53,42 +59,39 @@ controller_server:
       # 도착 직전 미세 조정 명령을 줄임 (바퀴-모터 벨트 유격 때문에 작은 명령은 실제로 안 움직임)
       xy_goal_tolerance: 0.25
       yaw_goal_tolerance: 0.3
-    # Regulated Pure Pursuit (2026-11-30 MPPI 에서 교체). 이유:
-    #  - 로봇 PC 에서 MPPI 가 10 Hz 도 못 맞춤(5~9 Hz). RPP 는 계산이 거의 없음 -> 20 Hz
-    #  - MPPI 는 0.03 m/s 같은 작고 흔들리는 명령을 냄 -> 바퀴 문턱(0.5 rad/s = 0.06 m/s, calibrate_drive 실측) 아래라 안 움직임.
-    #    RPP 는 일정 속도로 달리고 최저 속도를 문턱 위로 지정
-    #  - 출발/방향 차이 클 때 제자리 회전 내장 (use_rotate_to_heading)
-    #  - 장애물을 스스로 돌아가진 않음: 충돌 예상 시 멈추고, 전역 경로(1 Hz 재계획 + STVL)가 돌아가는 길을 줌
-    FollowPath:
-      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
-      desired_linear_vel: 0.6
-      lookahead_dist: 0.6
-      min_lookahead_dist: 0.35
-      max_lookahead_dist: 1.0
-      lookahead_time: 1.5
-      use_velocity_scaled_lookahead_dist: true
-      rotate_to_heading_angular_vel: 0.8   # 제자리 회전 (바퀴 약 2.6 rad/s, 문턱 0.5 의 5배)
-      use_rotate_to_heading: true
-      rotate_to_heading_min_angle: 0.785   # 경로와 45도 넘게 틀어지면 제자리 회전 먼저
-      max_angular_accel: 1.0
-      allow_reversing: false               # 뒤쪽은 팔이 있고 후진 경로 필요 없음
-      transform_tolerance: 0.5
-      min_approach_linear_velocity: 0.12   # 도착 직전 최저 속도 (바퀴 약 1 rad/s, 문턱 위)
-      approach_velocity_scaling_dist: 0.6
-      use_regulated_linear_velocity_scaling: true    # 급커브에서 감속
-      regulated_linear_scaling_min_radius: 0.9
-      regulated_linear_scaling_min_speed: 0.15       # 감속해도 이 아래로는 안 내림 (문턱 위)
-      use_cost_regulated_linear_velocity_scaling: true   # 장애물 가까우면 감속
-      cost_scaling_dist: 0.4
-      cost_scaling_gain: 1.0
-      inflation_cost_scaling_factor: 4.0   # local_costmap inflation cost_scaling_factor 와 같게
-      use_collision_detection: true
-      max_allowed_time_to_collision_up_to_carrot: 1.0
-      use_fixed_curvature_lookahead: false
-      curvature_lookahead_dist: 0.6
-      max_robot_pose_search_dist: 10.0
-      interpolate_curvature_after_goal: false
+    # ---- 도착 접근 (2026-12-18): 미션 노드가 목표 approach_dist 안에서 Nav2 를 멈추고 /follow_path 로 직접 부름 ----
+    #   controller_id: Graceful, goal_checker_id: approach_goal_checker, progress_checker_id: approach_progress_checker
+    #   (mission.py approach_*). 위치 + 방향을 한 곡선으로 같이 맞춤. GOSTART 는 이 뒤에 fine_align 으로 마지막 보정
+    approach_progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.05      # 짧은 거리 + 제자리 회전이라 0.3 m 기준이면 끝나기 전에 실패로 봄
+      movement_time_allowance: 10.0
+    approach_goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
       stateful: true
+      xy_goal_tolerance: 0.08             # 바퀴 문턱 때문에 연속 제어로는 이 아래가 잘 안 맞음 (그 아래는 fine_align)
+      yaw_goal_tolerance: 0.087           # 5도
+    Graceful:
+      plugin: "nav2_graceful_controller::GracefulController"
+      transform_tolerance: 0.5
+      min_lookahead: 0.15
+      max_lookahead: 0.6                  # 접근 경로가 approach_dist(0.8 m) 정도라 목표 자세를 거의 바로 겨냥
+      max_robot_pose_search_dist: 2.0
+      k_phi: 2.0                          # 목표 방향 쪽으로 얼마나 빨리 꺾을지
+      k_delta: 1.0
+      beta: 0.4
+      lambda: 2.0
+      v_linear_min: 0.1                   # 바퀴 문턱(0.06 m/s) 위
+      v_linear_max: 0.3                   # 마지막 접근이라 느리게
+      v_angular_max: 0.8
+      v_angular_min_in_place: 0.4         # 제자리 회전 최저 (바퀴 약 1.3 rad/s, 문턱 위)
+      slowdown_radius: 0.4
+      initial_rotation: true              # 목표 쪽과 크게 틀어져 있으면 먼저 제자리 회전
+      initial_rotation_tolerance: 0.5
+      prefer_final_rotation: true         # 목표 근처에서는 곡선 대신 제자리에서 방향 맞춤
+      rotation_scaling_factor: 0.5
+      allow_backward: false               # 뒤쪽은 팔, 라이다 0.9 m 안 사각
+      in_place_collision_resolution: 0.1
 
 local_costmap:
   local_costmap:
@@ -232,24 +235,7 @@ planner_server:
     expected_planner_frequency: 20.0
     planner_plugins: ["GridBased"]
     costmap_update_timeout: 1.0
-    # Smac 2D (2026-11-30 NavFn 에서 교체): 장애물 가까운 칸 비용을 반영해 가운데로 + 경로 다듬기 내장.
-    # 책상/짐이 많은 좁은 실내라 직선 우선(Theta*)보다 맞음. 재계획은 bt_navigator 기본 트리가 1 Hz
-    GridBased:
-      plugin: "nav2_smac_planner::SmacPlanner2D"
-      tolerance: 0.3
-      allow_unknown: false                # 지도에서 못 본 곳(회색)으로는 경로 안 냄
-      downsample_costmap: false
-      downsampling_factor: 1
-      max_iterations: 1000000
-      max_on_approach_iterations: 1000
-      max_planning_time: 2.0
-      cost_travel_multiplier: 2.0         # 클수록 장애물에서 멀리 (좁은 통로는 가운데로)
-      use_final_approach_orientation: false
-      smoother:
-        max_iterations: 1000
-        w_smooth: 0.3
-        w_data: 0.2
-        tolerance: 1.0e-10
+    # GridBased(전역 경로 플래너) 는 planners/<planner>.yaml (navigation.launch.py planner:=smac2d|lattice)
 
 smoother_server:
   ros__parameters:

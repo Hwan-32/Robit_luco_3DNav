@@ -16,6 +16,9 @@
   <exec_depend>nav2_lifecycle_manager</exec_depend>
   <exec_depend>nav2_controller</exec_depend>
   <exec_depend>nav2_regulated_pure_pursuit_controller</exec_depend>
+  <exec_depend>nav2_mppi_controller</exec_depend>
+  <exec_depend>nav2_rotation_shim_controller</exec_depend>
+  <exec_depend>nav2_graceful_controller</exec_depend>
   <exec_depend>nav2_smac_planner</exec_depend>
   <exec_depend>spatio_temporal_voxel_layer</exec_depend>
   <exec_depend>nav2_planner</exec_depend>

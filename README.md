@@ -7,7 +7,7 @@ Luco 로봇(4륜 스키드 + VLP-16 + EBIMU)용 FAST-LIO2 3D SLAM / 지도 패�
 | `luco3dnav_sensors` | EBIMU 시리얼 → `/imu/data`, Velodyne VLP-16 → `/velodyne_points` |
 | `luco3dnav_bringup` | SLAM 설정(`lio.yaml`, `pgo.yaml`), `mapping.launch.py` / `view.launch.py`, 스크립트(`scripts/`) |
 | `luco3dnav_mapping` | 지도 레이어(3D voxel / 2D occupancy / 2.5D elevation), 지도 저장·후처리 도구 ([README](luco3dnav_mapping/README.md)) |
-| `luco3dnav_navigation` | Nav2 자율 주행 (3D 위치 추정 + Smac 2D + Regulated Pure Pursuit), [README](luco3dnav_navigation/README.md) |
+| `luco3dnav_navigation` | Nav2 자율 주행 (3D 위치 추정 + Smac 2D/Lattice + RPP/MPPI 선택, 도착 접근 Graceful), [README](luco3dnav_navigation/README.md) |
 | `third_party/FASTLIO2_ROS2` | [beomsuchoi/FASTLIO2_ROS2](https://github.com/beomsuchoi/FASTLIO2_ROS2) 수정본 (아래 [변경점](#fastlio2_ros2-변경점)). 안 쓰는 `hba`는 뺌 |
 
 ## 설치

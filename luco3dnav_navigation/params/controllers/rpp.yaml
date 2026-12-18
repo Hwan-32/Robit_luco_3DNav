@@ -1,0 +1,41 @@
+# 주행 컨트롤러: Regulated Pure Pursuit (기본). navigation.launch.py controller:=rpp
+# nav2.yaml(공통) 위에 덮어씀. FollowPath 이름은 그대로 둬야 기본 BT 가 씀
+controller_server:
+  ros__parameters:
+    controller_frequency: 20.0        # RPP 는 가벼움
+    # Regulated Pure Pursuit (2026-11-30 MPPI 에서 교체). 이유:
+    #  - 로봇 PC 에서 MPPI 가 10 Hz 도 못 맞춤(5~9 Hz). RPP 는 계산이 거의 없음 -> 20 Hz
+    #  - MPPI 는 0.03 m/s 같은 작고 흔들리는 명령을 냄 -> 바퀴 문턱(0.5 rad/s = 0.06 m/s, calibrate_drive 실측) 아래라 안 움직임.
+    #    RPP 는 일정 속도로 달리고 최저 속도를 문턱 위로 지정
+    #  - 출발/방향 차이 클 때 제자리 회전 내장 (use_rotate_to_heading)
+    #  - 장애물을 스스로 돌아가진 않음: 충돌 예상 시 멈추고, 전역 경로(1 Hz 재계획 + STVL)가 돌아가는 길을 줌
+    FollowPath:
+      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      desired_linear_vel: 0.6
+      lookahead_dist: 0.6
+      min_lookahead_dist: 0.35
+      max_lookahead_dist: 1.0
+      lookahead_time: 1.5
+      use_velocity_scaled_lookahead_dist: true
+      rotate_to_heading_angular_vel: 0.8   # 제자리 회전 (바퀴 약 2.6 rad/s, 문턱 0.5 의 5배)
+      use_rotate_to_heading: true
+      rotate_to_heading_min_angle: 0.785   # 경로와 45도 넘게 틀어지면 제자리 회전 먼저
+      max_angular_accel: 1.0
+      allow_reversing: false               # 뒤쪽은 팔이 있고 후진 경로 필요 없음
+      transform_tolerance: 0.5
+      min_approach_linear_velocity: 0.12   # 도착 직전 최저 속도 (바퀴 약 1 rad/s, 문턱 위)
+      approach_velocity_scaling_dist: 0.6
+      use_regulated_linear_velocity_scaling: true    # 급커브에서 감속
+      regulated_linear_scaling_min_radius: 0.9
+      regulated_linear_scaling_min_speed: 0.15       # 감속해도 이 아래로는 안 내림 (문턱 위)
+      use_cost_regulated_linear_velocity_scaling: true   # 장애물 가까우면 감속
+      cost_scaling_dist: 0.4
+      cost_scaling_gain: 1.0
+      inflation_cost_scaling_factor: 4.0   # local_costmap inflation cost_scaling_factor 와 같게
+      use_collision_detection: true
+      max_allowed_time_to_collision_up_to_carrot: 1.0
+      use_fixed_curvature_lookahead: false
+      curvature_lookahead_dist: 0.6
+      max_robot_pose_search_dist: 10.0
+      interpolate_curvature_after_goal: false
+      stateful: true

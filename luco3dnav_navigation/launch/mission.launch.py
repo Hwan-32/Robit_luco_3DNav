@@ -17,6 +17,8 @@ nav_on_demand:=true (bringup_luco 기본): 위치추정 + Nav2 를 미리 띄우
   (FAST-LIO + localizer + Nav2 가 대기 중에도 로봇 PC CPU 약 60% 를 썼음, 2026-12-16). 센서 드라이버와 front_drive 는
   안 띄우므로(use_sensors:=false front_drive:=false) bringup 이 늘 켜 둬야 함. with_nav 는 안 봄.
 wait_start:=true : 미리 띄워 두고 /mission/start (std_srvs/Trigger) 호출 때 출발. 끝난 뒤 다시 호출하면 다시 출발.
+controller:=rpp|mppi, planner:=smac2d|lattice : Nav2 주행 컨트롤러 / 전역 플래너 처음 값 (navigation.launch.py 와 같음).
+  nav_on_demand 면 GUI 가 /mission/controller, /mission/planner (std_msgs/String) 로 바꿀 수 있음 (다음 출발부터)
 """
 import glob
 import os
@@ -118,6 +120,7 @@ def nodes(context):
             PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'navigation.launch.py')),
             launch_arguments={'map': lc('map'), 'wheel_odom': lc('wheel_odom'), 'use_sensors': lc('use_sensors'),
                               'use_description': lc('use_description'), 'use_static_tf': lc('use_static_tf'),
+                              'controller': lc('controller'), 'planner': lc('planner'),
                               'use_rviz': 'false'}.items()))
     goals = os.path.abspath(os.path.expanduser(lc('goals_file') or os.path.join(share, 'params', 'mission_goals.yaml')))
     if not os.path.isfile(goals):
@@ -129,6 +132,7 @@ def nodes(context):
                                  'goal_retries': int(lc('goal_retries')),
                                  'stack_cmd': stack_cmd,
                                  'stack_idle_stop': float(lc('stack_idle_stop')),
+                                 'controller': lc('controller'), 'planner': lc('planner'),
                                  'use_sim_time': lc('use_sensors').lower() != 'true'}]))
     return out
 
@@ -146,6 +150,8 @@ def generate_launch_description():
                               description='true: 위치추정 + Nav2 를 출발할 때 띄우고 끝나면 끔 (센서는 따로 켜 둘 것)'),
         DeclareLaunchArgument('stack_idle_stop', default_value='300.0',
                               description='nav_on_demand: PRECHECK 만 하고 이 초 동안 다음 요청 없으면 끔'),
+        DeclareLaunchArgument('controller', default_value='rpp', description='주행 컨트롤러: rpp | mppi'),
+        DeclareLaunchArgument('planner', default_value='smac2d', description='전역 플래너: smac2d | lattice'),
         # 아래는 with_nav 일 때 navigation.launch.py 로 (기본값 = 로봇에서 bringup_luco 와 같이 쓸 때)
         DeclareLaunchArgument('map', default_value=''),
         DeclareLaunchArgument('wheel_odom', default_value='true'),

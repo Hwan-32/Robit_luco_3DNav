@@ -33,6 +33,16 @@
    명령은 align_cmd_topic(collision_monitor 입력)으로 보내 충돌 감시와 drive_guard 를 그대로 거침.
    정렬 중 상태: goto navigating (x, y) 정렬 ... (GUI 는 navigating 으로 봄). 시간 안에 못 맞추면 경고만 하고 성공 처리.
 
+8. 도착 접근 (approach, 2026-12-18): 미션 목표 / GOTO / GOSTART 모두. Nav2 남은 경로가 approach_dist 안이 되면
+   Nav2 를 멈추고 controller_server /follow_path 를 controller_id Graceful 로 직접 부름 (현재 위치 -> 목표 직선 경로).
+   위치 + 방향을 한 곡선으로 맞춤 (approach_goal_checker: 8 cm, 5도). GOSTART 는 그 뒤 fine_align 으로 마지막 보정.
+   Graceful 이 실패하면 예전처럼 Nav2 로 끝까지 감 (경고만). approach:=false 면 끔.
+9. 주행 컨트롤러 / 전역 플래너 고르기 (GUI): /mission/controller, /mission/planner (std_msgs/String) 로 이름을 보냄
+   (luco3dnav_navigation params/controllers/, params/planners/ 의 파일 이름: rpp | mppi, smac2d | lattice).
+   이 노드가 Nav2 를 띄울 때(stack_cmd) 적용. 이미 이 노드가 띄운 Nav2 가 쉬고 있으면 꺼서 다음 출발 때 새 값으로 띄움.
+   주행 중에 바꾸면 다음 출발부터. 현재 값은 /mission/nav_config (String, 마지막 값 유지) "controller=rpp planner=smac2d".
+   Nav2 를 따로 띄운 경우(stack_cmd 없음 / 이미 떠 있던 Nav2)는 적용 안 됨 (경고).
+
 goals_file 형식 (map 좌표, 기준 지도가 바뀌면 다시 잡아야 함):
   goals:
     - {name: door, x: 1.0, y: 2.0, yaw_deg: 90}
@@ -49,9 +59,11 @@ import time
 import rclpy
 import yaml
 from action_msgs.msg import GoalStatus
+from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseStamped, TwistStamped
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import FollowPath, NavigateToPose
 from nav2_msgs.srv import ManageLifecycleNodes
+from nav_msgs.msg import Path
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -81,6 +93,12 @@ def load_start(path):
         return None
     return {'name': 'start', 'x': float(s['x']), 'y': float(s['y']), 'yaw': math.radians(float(s['yaw_deg'])),
             'precise': True}
+
+
+def nav_choices(folder):
+    """luco3dnav_navigation params/<folder>/*.yaml 이름들 (controllers / planners)"""
+    d = os.path.join(get_package_share_directory('luco3dnav_navigation'), 'params', folder)
+    return sorted(f[:-5] for f in os.listdir(d) if f.endswith('.yaml'))
 
 
 def wrap(a):
@@ -118,12 +136,33 @@ class Mission(Node):
         self.align_acc = (dp('align_linear_accel', 1.0).value, dp('align_angular_accel', 1.0).value)
         self.align_dead = (dp('align_linear_dead', 0.058).value, dp('align_angular_dead', 0.16).value)
         self.base_frame = dp('base_frame', 'base_footprint').value
+        # 도착 접근: 남은 경로가 approach_dist 안이면 Nav2 를 멈추고 Graceful 로 (위치 + 방향)
+        self.approach = dp('approach', True).value
+        self.approach_dist = dp('approach_dist', 0.8).value
+        self.approach_timeout = dp('approach_timeout', 30.0).value
+        self.approach_controller = dp('approach_controller', 'Graceful').value
+        self.approach_goal_checker = dp('approach_goal_checker', 'approach_goal_checker').value
+        self.approach_progress_checker = dp('approach_progress_checker', 'approach_progress_checker').value
+        # 주행 컨트롤러 / 전역 플래너 (stack_cmd 로 Nav2 를 띄울 때 controller:= planner:= 로 붙임)
+        self.choices = {'controller': nav_choices('controllers'), 'planner': nav_choices('planners')}
+        self.nav_config = {}
+        for k, default in (('controller', 'rpp'), ('planner', 'smac2d')):
+            v = dp(k, default).value
+            if v not in self.choices[k]:
+                self.get_logger().warn(f'{k}:={v} 없음 -> {default} (고를 수 있는 것: {self.choices[k]})')
+                v = default
+            self.nav_config[k] = v
+        self.stack_config = None        # 지금 떠 있는 (이 노드가 띄운) 스택의 nav_config
         self.align_pub = self.create_publisher(
             TwistStamped, dp('align_cmd_topic', '/cmd_vel_smoothed').value, 10)
 
         cb = ReentrantCallbackGroup()
-        self.status_pub = self.create_publisher(
-            String, '/mission/status', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.status_pub = self.create_publisher(String, '/mission/status', latched)
+        self.config_pub = self.create_publisher(String, '/mission/nav_config', latched)
+        for k in ('controller', 'planner'):
+            self.create_subscription(String, f'/mission/{k}', lambda m, k=k: self.on_config(k, m.data), 1,
+                                     callback_group=cb)
         self.steps = {'PRECHECK': self.precheck, 'NAV_TO_ZONE': self.nav_to_zone}    # 실행 순서대로
         self.request = None             # 실행할(실행 중인) 단계 이름 목록
         self.lock = threading.Lock()
@@ -144,12 +183,15 @@ class Mission(Node):
         self.IsValid = IsValid
         self.check = self.create_client(IsValid, '/localizer/relocalize_check', callback_group=cb)
         self.nav = ActionClient(self, NavigateToPose, '/navigate_to_pose', callback_group=cb)
+        self.follow = ActionClient(self, FollowPath, '/follow_path', callback_group=cb)
+        self.nav_feedback = None        # 마지막 NavigateToPose 피드백
         self.nav_active = self.create_client(Trigger, '/lifecycle_manager_navigation/is_active', callback_group=cb)
         self.nav_manage = self.create_client(ManageLifecycleNodes, '/lifecycle_manager_navigation/manage_nodes',
                                              callback_group=cb)
         names = ', '.join(f"{g['name']}({g['x']:.2f}, {g['y']:.2f}, {math.degrees(g['yaw']):.0f}도)"
                           for g in self.goals)
         self.get_logger().info(f'목표 {len(self.goals)}개 ({self.goals_file}): {names}')
+        self.publish_config()
 
     # ---- 위치추정 + Nav2 를 미션 때만 ----
     def stack_running(self):
@@ -166,14 +208,17 @@ class Mission(Node):
             return
         self.stack = None
         if any(n == 'bt_navigator' for n, _ in self.get_node_names_and_namespaces()):
-            self.get_logger().info('Nav2 가 이미 떠 있음 -> 그걸 씀 (이 노드가 끄지 않음)')
+            self.get_logger().info('Nav2 가 이미 떠 있음 -> 그걸 씀 (이 노드가 끄지 않음, '
+                                   f'컨트롤러/플래너 선택 {self.config_str()} 은 적용 안 됨)')
             return
-        self.get_logger().info('위치추정 + Nav2 켬: ' + ' '.join(self.stack_cmd))
+        cmd = self.stack_cmd + [f'{k}:={v}' for k, v in self.nav_config.items()]
+        self.get_logger().info('위치추정 + Nav2 켬: ' + ' '.join(cmd))
 
         def child_setup():
             # 미션 노드가 어떻게 죽든(SIGKILL 포함) launch 도 SIGINT 를 받아 같이 끝남 (PR_SET_PDEATHSIG = 1)
             ctypes.CDLL('libc.so.6', use_errno=True).prctl(1, signal.SIGINT)
-        self.stack = subprocess.Popen(self.stack_cmd, start_new_session=True, preexec_fn=child_setup)
+        self.stack = subprocess.Popen(cmd, start_new_session=True, preexec_fn=child_setup)
+        self.stack_config = dict(self.nav_config)
 
     def stop_stack(self, why=''):
         p, self.stack, self.stack_idle_since = self.stack, None, None
@@ -195,6 +240,33 @@ class Mission(Node):
         except (ProcessLookupError, PermissionError):
             pass
         p.wait()
+
+    # ---- 컨트롤러 / 플래너 선택 ----
+    def config_str(self):
+        return ' '.join(f'{k}={v}' for k, v in self.nav_config.items())
+
+    def publish_config(self):
+        self.config_pub.publish(String(data=self.config_str()))
+
+    def on_config(self, kind, name):
+        name = name.strip().lower()
+        if name not in self.choices[kind]:
+            self.get_logger().warn(f'{kind} "{name}" 없음 (고를 수 있는 것: {", ".join(self.choices[kind])})')
+            return
+        if self.nav_config[kind] == name:
+            return
+        self.nav_config[kind] = name
+        self.publish_config()
+        if not self.stack_cmd:
+            self.get_logger().warn(f'{kind} -> {name}: 이 노드가 Nav2 를 띄우지 않아(stack_cmd 없음) 적용 안 됨. '
+                                   f'navigation.launch.py {kind}:={name} 로 직접 띄울 것')
+        elif self.stack_running() and self.request is None:
+            # 쉬는 중(PRECHECK 뒤 대기)이면 꺼 두고 다음 출발 때 새 값으로 띄움
+            self.stop_stack(f'{kind} -> {name}')
+        elif self.stack_running():
+            self.get_logger().info(f'{kind} -> {name}: 지금 주행이 끝난 뒤 다음 출발부터')
+        else:
+            self.get_logger().info(f'{kind} -> {name}: 다음 출발부터')
 
     # ------------------------------------------------------------------
     def status(self, s, warn=False):
@@ -317,8 +389,27 @@ class Mission(Node):
         return '취소됨' if self.cancelled else \
             f'Nav2 가 {self.nav_timeout:.0f}초 안에 active 가 안 됨 (lifecycle_manager_navigation 로그 확인, TF?)'
 
-    def go(self, g, abort=None):
-        """abort: 주행 중 계속 부르는 함수. True 를 돌려주면 목표를 취소 (GOTO 목표 바꾸기)"""
+    def go(self, g, abort=None, approach=True):
+        """g 로 이동 (Nav2 -> 가까워지면 Graceful 접근). 성공 None, 실패 이유.
+        abort: 주행 중 계속 부르는 함수. True 를 돌려주면 목표를 취소 (GOTO 목표 바꾸기)"""
+        if not (approach and self.approach):
+            return self.nav_to(g, abort)
+        near = []
+        err = self.nav_to(g, abort, near=near)
+        if not near and err is not None:
+            return err
+        if abort is not None and abort():
+            return '취소됨'
+        if self.cancelled:
+            return '취소됨'
+        a_err = self.approach_to(g, abort)
+        if a_err is None or a_err == '취소됨':
+            return a_err
+        self.get_logger().warn(f"{g['name']}: Graceful 접근 실패 ({a_err}) -> Nav2 로 끝까지")
+        return self.nav_to(g, abort)
+
+    def nav_to(self, g, abort=None, near=None):
+        """Nav2 /navigate_to_pose. near 리스트를 주면 남은 경로가 approach_dist 안일 때 멈추고 near 에 표시"""
         msg = NavigateToPose.Goal()
         p = PoseStamped()
         p.header.frame_id = self.frame
@@ -326,22 +417,87 @@ class Mission(Node):
         p.pose.position.x, p.pose.position.y = g['x'], g['y']
         p.pose.orientation.z, p.pose.orientation.w = math.sin(g['yaw'] / 2), math.cos(g['yaw'] / 2)
         msg.pose = p
-        f = self.nav.send_goal_async(msg)
+        self.nav_feedback = None
+
+        def on_fb(m):
+            self.nav_feedback = m.feedback
+        f = self.nav.send_goal_async(msg, feedback_callback=on_fb)
         if not self.wait(f, 10.0) or not f.result().accepted:
             return '목표 거부됨'
         self.goal_handle = f.result()
         rf = self.goal_handle.get_result_async()
+        stopping = False
         while not rf.done():
-            if abort is not None and abort():
+            if not stopping and abort is not None and abort():
                 self.goal_handle.cancel_goal_async()
-                abort = None
+                stopping = True
+            fb = self.nav_feedback
+            # 경로가 아직 없을 때 distance_remaining 은 0 -> 0 보다 클 때만
+            if not stopping and near is not None and fb is not None and 0.0 < fb.distance_remaining <= self.approach_dist:
+                self.get_logger().info(f'목표까지 경로 {fb.distance_remaining:.2f} m -> Graceful 접근으로')
+                near.append(True)
+                self.goal_handle.cancel_goal_async()
+                stopping = True
             time.sleep(0.1)
         self.goal_handle = None
         st = rf.result().status
         if st == GoalStatus.STATUS_SUCCEEDED:
+            if near is not None:
+                near.append(True)      # approach_dist 전에 도착(가까운 목표) -> 그래도 접근으로 방향/위치 다듬기
             return None
         return {GoalStatus.STATUS_CANCELED: '취소됨', GoalStatus.STATUS_ABORTED: 'Nav2 실패(aborted)'}.get(
             st, f'상태 {st}')
+
+    def approach_to(self, g, abort=None):
+        """controller_server /follow_path (Graceful) 로 현재 위치 -> g 직선 경로. 성공 None, 실패 이유"""
+        if not self.follow.wait_for_server(timeout_sec=5.0):
+            return '/follow_path 없음'
+        fb = self.nav_feedback
+        if fb is None:
+            return '현재 위치 모름 (Nav2 피드백 없음)'
+        x0, y0 = fb.current_pose.pose.position.x, fb.current_pose.pose.position.y
+        dist = math.hypot(g['x'] - x0, g['y'] - y0)
+        path = Path()
+        path.header.frame_id = self.frame
+        path.header.stamp = self.get_clock().now().to_msg()
+        n = max(1, int(dist / 0.05))
+        qz, qw = math.sin(g['yaw'] / 2), math.cos(g['yaw'] / 2)
+        for i in range(n + 1):          # 모든 점 방향 = 목표 방향 (Graceful 이 목표 자세로 들어가게)
+            ps = PoseStamped()
+            ps.header = path.header
+            ps.pose.position.x = x0 + (g['x'] - x0) * i / n
+            ps.pose.position.y = y0 + (g['y'] - y0) * i / n
+            ps.pose.orientation.z, ps.pose.orientation.w = qz, qw
+            path.poses.append(ps)
+        goal = FollowPath.Goal(path=path, controller_id=self.approach_controller,
+                               goal_checker_id=self.approach_goal_checker,
+                               progress_checker_id=self.approach_progress_checker)
+        f = self.follow.send_goal_async(goal)
+        if not self.wait(f, 10.0) or not f.result().accepted:
+            return 'follow_path 목표 거부됨'
+        self.goal_handle = f.result()
+        rf = self.goal_handle.get_result_async()
+        end = time.time() + self.approach_timeout
+        stopped = None
+        while not rf.done():
+            if stopped is None:
+                if abort is not None and abort():
+                    stopped = '취소됨'
+                elif time.time() > end:
+                    stopped = f'{self.approach_timeout:.0f}초 안에 못 맞춤'
+                if stopped:
+                    self.goal_handle.cancel_goal_async()
+            time.sleep(0.1)
+        self.goal_handle = None
+        st = rf.result().status
+        if st == GoalStatus.STATUS_SUCCEEDED:
+            self.get_logger().info(f"{g['name']}: Graceful 접근 끝 ({dist:.2f} m 에서 시작)")
+            return None
+        if self.cancelled:
+            return '취소됨'
+        if stopped:
+            return stopped
+        return f'상태 {st} (error_code {rf.result().result.error_code})'
 
     def ready_error(self):
         """주행 직전 확인: 위치추정과 Nav2 가 지금 준비돼 있는지 (NAV_TO_ZONE 만 따로 실행할 때 엉뚱한 위치에서 출발 방지)"""

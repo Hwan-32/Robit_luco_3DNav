@@ -9,6 +9,9 @@
 
   bag 시험 (로봇은 안 움직이지만 경로 계획·costmap·속도 명령 확인): use_sensors:=false + ros2 bag play <bag> --clock
   localization:=none : 위치 추정 없이 (map -> odom TF 를 다른 곳에서 줄 때, 시뮬레이션 등)
+  controller:=rpp|mppi      주행 컨트롤러 (params/controllers/, 기본 rpp). 주파수도 파일마다 따로 (rpp 20 Hz, mppi 10 Hz)
+  planner:=smac2d|lattice   전역 경로 플래너 (params/planners/, 기본 smac2d)
+  도착 접근용 Graceful 컨트롤러는 항상 같이 로드됨 (nav2.yaml, 미션 노드가 /follow_path 로 부름)
 
 구성: [localization.launch.py: 센서 + TF + FAST-LIO + localizer + global_localize] + map_server(map_yaml -> /map)
       + Nav2 (planner, controller(Regulated Pure Pursuit), smoother, behavior, bt_navigator, waypoint_follower, velocity_smoother,
@@ -69,6 +72,17 @@ def nodes(context):
         }), allow_substs=True)
     sim = {'use_sim_time': use_sim_time}       # 노드마다 직접 (yaml 에 키가 없어 RewrittenYaml 로는 안 들어감)
     to_nav = [('cmd_vel', 'cmd_vel_nav')]
+    # 주행 컨트롤러 / 전역 플래너: 공통 nav2.yaml 위에 params/controllers/<이름>.yaml, params/planners/<이름>.yaml 을 덮어씀
+    share = get_package_share_directory('luco3dnav_navigation')
+    extra = {}
+    for kind, folder in (('controller', 'controllers'), ('planner', 'planners')):
+        name = lc(kind)
+        path = os.path.join(share, 'params', folder, f'{name}.yaml')
+        if not os.path.isfile(path):
+            choices = sorted(f[:-5] for f in os.listdir(os.path.join(share, 'params', folder)) if f.endswith('.yaml'))
+            raise RuntimeError(f'{kind}:={name} 없음 (고를 수 있는 것: {", ".join(choices)})')
+        extra[kind] = ParameterFile(path, allow_substs=True)
+    print(f"[navigation] 컨트롤러 {lc('controller')}, 플래너 {lc('planner')}")
     out = [
         # 정면 = 카메라 쪽: 수동 조작(/front/cmd_vel)과 GUI 표시용. Nav2 는 라이다 쪽을 앞세워 달림
         Node(package='luco3dnav_navigation', executable='front_drive.py', name='front_drive', output='screen',
@@ -85,9 +99,10 @@ def nodes(context):
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_map',
              output='screen', parameters=[sim, {'autostart': True, 'node_names': ['map_server']}]),
         Node(package='nav2_controller', executable='controller_server', output='screen',
-             parameters=[params, sim], remappings=to_nav),
+             parameters=[params, extra['controller'], sim], remappings=to_nav),
         Node(package='nav2_smoother', executable='smoother_server', output='screen', parameters=[params, sim]),
-        Node(package='nav2_planner', executable='planner_server', output='screen', parameters=[params, sim]),
+        Node(package='nav2_planner', executable='planner_server', output='screen',
+             parameters=[params, extra['planner'], sim]),
         Node(package='nav2_behaviors', executable='behavior_server', output='screen',
              parameters=[params, sim], remappings=to_nav),
         Node(package='nav2_velocity_smoother', executable='velocity_smoother', output='screen',
@@ -114,7 +129,12 @@ def generate_launch_description():
         DeclareLaunchArgument('localization', default_value='3d',
                               description='3d: localization.launch.py 같이 실행 / none: map->odom 을 다른 곳에서 줌'),
         DeclareLaunchArgument('odom_frame', default_value='odom', description='localization:=none 일 때 로컬 프레임'),
-        DeclareLaunchArgument('params_file', default_value=os.path.join(share, 'params', 'nav2.yaml')),
+        DeclareLaunchArgument('params_file', default_value=os.path.join(share, 'params', 'nav2.yaml'),
+                              description='공통 Nav2 설정 (컨트롤러/플래너는 아래 두 인자로 따로)'),
+        DeclareLaunchArgument('controller', default_value='rpp',
+                              description='주행 컨트롤러: params/controllers/<이름>.yaml (rpp | mppi)'),
+        DeclareLaunchArgument('planner', default_value='smac2d',
+                              description='전역 경로 플래너: params/planners/<이름>.yaml (smac2d | lattice)'),
         DeclareLaunchArgument('cmd_vel_out', default_value='/drive_guard/cmd_vel',
                               description='최종 속도 명령 토픽. 기본은 바퀴 감시 노드(luco_drive_guard) 입력, '
                                           '감시 없이: /diff_drive_controller/cmd_vel'),
