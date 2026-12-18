@@ -112,6 +112,8 @@ local_costmap:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: true
         map_topic: /map
+        footprint_clearing_enabled: true   # 2026-12-18: 로봇 자리의 지도 장애물은 지움. 위치 오차 몇 cm 로 로봇이 지도 벽 "안"에 서면
+                                           # MPPI 궤적이 전부 충돌 -> Optimizer fail (bag: 실패의 약 46% 가 지도만 걸림)
       # STVL: 장애물 칸(voxel)이 시간이 지나면 저절로 사라짐 -> 사람이 지나간 자국이 안 남음 (로컬: 1.5초).
       # 라이다 시야(수평 360, 수직 +-15도, 0.5~5 m) 안인데 다시 안 찍히면 decay_acceleration 으로 더 빨리 지움.
       # 주의: 라이다 사각(0.5 m 안, 낮은 물체는 더 멀리까지)으로 들어간 물체도 voxel_decay 뒤에는 사라짐
@@ -181,6 +183,7 @@ global_costmap:
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: true
+        footprint_clearing_enabled: true   # 2026-12-18: 로봇 자리의 지도 장애물은 지움 (위치 오차로 "Start occupied" 방지)
       # STVL: 장애물 칸(voxel)이 시간이 지나면 저절로 사라짐 -> 사람이 지나간 자국이 안 남음 (전역: 3초).
       # 라이다 시야(수평 360, 수직 +-15도, 0.5~5 m) 안인데 다시 안 찍히면 decay_acceleration 으로 더 빨리 지움.
       # 주의: 라이다 사각(0.5 m 안)으로 들어간 물체도 voxel_decay 뒤에는 사라짐
