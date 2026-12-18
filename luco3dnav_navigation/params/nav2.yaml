@@ -205,7 +205,7 @@ global_costmap:
           min_obstacle_height: 0.15       # 바닥 제외 (먼 바닥 링이 0.05~0.15 m 로 찍힘). 로봇 높이 0.46 m + 여유 -> 0.8 m
           max_obstacle_height: 0.6        # 2026-12-18 사용자: 0.8 -> 0.6 (로컬/collision_monitor 와 같게)
           expected_update_rate: 0.0
-          observation_persistence: 0.0
+          observation_persistence: 1.0   # 2026-12-18: 0 -> 1.0. 1 Hz 갱신마다 직전 1 s 스캔(~10장)을 다 찍음 (0 이면 최신 1장만 -> 듬성듬성)
           inf_is_valid: false
           filter: "passthrough"
           voxel_min_points: 0
