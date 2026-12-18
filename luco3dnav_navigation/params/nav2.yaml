@@ -134,7 +134,7 @@ local_costmap:
           clearing: false
           obstacle_range: 4.0
           min_obstacle_height: 0.05       # 2026-12-18 사용자: 0.2 -> 0.05 (낮은 바닥 장애물도 MPPI 가 피하게). 바닥 노이즈로 막히면 올릴 것. 로컬만
-          max_obstacle_height: 0.6        # 2026-11-30 사용자: 0.8 -> 0.65, 2026-12-18: 0.65 -> 0.6 (로봇 높이 0.46 m + 여유). 로컬만
+          max_obstacle_height: 0.6        # 2026-11-30 사용자: 0.8 -> 0.65, 2026-12-18: 0.65 -> 0.6 (로봇 높이 0.46 m + 여유). 글로벌/collision_monitor 도 0.6
           expected_update_rate: 0.0
           observation_persistence: 0.0
           inf_is_valid: false
@@ -203,7 +203,7 @@ global_costmap:
           clearing: false
           obstacle_range: 4.0
           min_obstacle_height: 0.15       # 바닥 제외 (먼 바닥 링이 0.05~0.15 m 로 찍힘). 로봇 높이 0.46 m + 여유 -> 0.8 m
-          max_obstacle_height: 0.8
+          max_obstacle_height: 0.6        # 2026-12-18 사용자: 0.8 -> 0.6 (로컬/collision_monitor 와 같게)
           expected_update_rate: 0.0
           observation_persistence: 0.0
           inf_is_valid: false
@@ -329,7 +329,7 @@ collision_monitor:
       type: "pointcloud"
       topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽+0.2 m) 상자 안 점 제거
       min_height: 0.15
-      max_height: 0.8
+      max_height: 0.6                     # 2026-12-18 사용자: 0.8 -> 0.6 (costmap 과 같게)
       enabled: true
 
 map_server:
