@@ -1,6 +1,8 @@
 <!-- Nav2 Jazzy 기본 BT(navigate_to_pose_w_replanning_and_recovery.xml) 복사본 (2026-12-18). 바꾼 곳: FollowPath 에 goal_checker_id / progress_checker_id 명시.
      2026-12-18: ClearEntireCostmap -> ClearCostmapAroundRobot(로봇 중심 1 m 사각형, STVL 만). 통째로 지우면 글로벌(1 Hz)이
      몇 초간 비어 플래너가 장애물을 관통하는 경로를 냄 -> MPPI 막힘 -> progress 실패 -> 또 지움 반복 (bag 분석: 41 s 비어 있었음)
+     2026-12-18: 로컬은 반대로 ClearCostmapExceptRegion(로봇 중심 2 m 사각형은 남김). 가까운 낮은 물체는 라이다 빔 아래라 다시 안 찍혀서
+     지우면 그대로 밀고 감. 먼 곳(다시 보이는 곳)만 지움
      controller_server 에 도착 접근용 판정(approach_*)을 더 등록해서, 이름 없이 부르면 'goal checker 이름 없음' 으로 실패함 -->
 
 <!--
@@ -27,7 +29,7 @@
           <FollowPath path="{path}" controller_id="{selected_controller}" goal_checker_id="general_goal_checker" progress_checker_id="progress_checker" error_code_id="{follow_path_error_code}"/>
           <Sequence>
             <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
-            <ClearCostmapAroundRobot name="ClearLocalCostmap-Context" service_name="local_costmap/clear_around_local_costmap" reset_distance="1.0"/>
+            <ClearCostmapExceptRegion name="ClearLocalCostmap-Context" service_name="local_costmap/clear_except_local_costmap" reset_distance="2.0"/>
           </Sequence>
         </RecoveryNode>
       </PipelineSequence>
@@ -40,7 +42,7 @@
           <GoalUpdated/>
           <RoundRobin name="RecoveryActions">
             <Sequence name="ClearingActions">
-              <ClearCostmapAroundRobot name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_around_local_costmap" reset_distance="1.0"/>
+              <ClearCostmapExceptRegion name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_except_local_costmap" reset_distance="2.0"/>
               <ClearCostmapAroundRobot name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_around_global_costmap" reset_distance="1.0"/>
             </Sequence>
             <Spin spin_dist="1.57" error_code_id="{spin_error_code}"/>
