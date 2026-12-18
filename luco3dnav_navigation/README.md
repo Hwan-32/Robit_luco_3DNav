@@ -7,8 +7,8 @@
 | `launch/navigation.launch.py` | 위치 추정 + map_server(경로 계획용 2D 지도) + Nav2 + RViz |
 | `launch/mission.launch.py` | 미션: 켜면 위치추정 끝나길 기다렸다가 `params/mission_goals.yaml` 목표로 차례로 이동 (`scripts/mission.py`) |
 | `params/nav2.yaml` | Nav2 공통 설정: costmap STVL(장애물 = `/fastlio2/body_cloud_nav`, 시간 지나면 사라짐), collision_monitor, 도착 접근용 Graceful 컨트롤러 |
-| `params/controllers/<이름>.yaml` | 주행 컨트롤러 (`controller:=`): `rpp`(기본, Regulated Pure Pursuit 20 Hz), `mppi`(RotationShim + MPPI 10 Hz) |
-| `params/planners/<이름>.yaml` | 전역 경로 플래너 (`planner:=`): `smac2d`(기본), `lattice`(Smac State Lattice 차동 구동, 실험) |
+| `params/controllers/<이름>.yaml` | 주행 컨트롤러 (`controller:=`): `mppi`(기본, RotationShim + MPPI 10 Hz), `rpp`(Regulated Pure Pursuit 20 Hz) |
+| `params/planners/<이름>.yaml` | 전역 경로 플래너 (`planner:=`): `lattice`(기본, Smac State Lattice 차동 구동), `smac2d`(Smac 2D) |
 | `behavior_trees/` | Nav2 기본 BT 복사본. FollowPath 에 `goal_checker_id` / `progress_checker_id` 만 명시 (판정이 2개씩이라 이름 없이 부르면 실패) |
 | `rviz/navigation.rviz` | Nav2 기본 화면 + 라이다 점군 |
 
@@ -31,7 +31,7 @@ ros2 launch luco3dnav_navigation navigation.launch.py rviz_only:=true
 ### 컨트롤러 / 플래너 고르기
 
 ```bash
-ros2 launch luco3dnav_navigation navigation.launch.py controller:=mppi planner:=lattice   # 기본 controller:=rpp planner:=smac2d
+ros2 launch luco3dnav_navigation navigation.launch.py controller:=rpp planner:=smac2d   # 기본 controller:=mppi planner:=lattice (2026-12-18)
 ```
 
 - 공통 `nav2.yaml` 위에 `params/controllers/<controller>.yaml`, `params/planners/<planner>.yaml` 을 덮어쓴다.
@@ -40,8 +40,8 @@ ros2 launch luco3dnav_navigation navigation.launch.py controller:=mppi planner:=
   현재 값 `/mission/nav_config`. 주행 중에는 못 바꿈 (다음 출발부터). Nav2 를 따로 띄워 둔 경우는 적용 안 됨 (경고).
 
 ```bash
-ros2 topic pub --once /mission/controller std_msgs/msg/String "{data: mppi}"
-ros2 topic echo /mission/nav_config      # controller=mppi planner=smac2d
+ros2 topic pub --once /mission/controller std_msgs/msg/String "{data: rpp}"
+ros2 topic echo /mission/nav_config      # controller=rpp planner=lattice
 ```
 
 - mppi 는 2026-11-30 까지 쓰던 설정(로봇 PC 에서 10 Hz 못 맞춤, 작은 명령으로 바퀴가 안 돌 수 있음). 후진만 막음(`vx_min: 0`).
@@ -106,7 +106,8 @@ ros2 run luco_monitor luco_monitor --ros-args -p cmd_vel_topic:=/front/cmd_vel -
 
 ## 주의
 
-- 속도: 순항 0.6 m/s (`controllers/rpp.yaml` `desired_linear_vel`), 상한 0.7 m/s / 1.2 rad/s (velocity_smoother `max_velocity`).
+- 속도 (2026-12-18 올림): 상한 1.0 m/s / 1.2 rad/s (velocity_smoother `max_velocity`, mppi `vx_max`), rpp 순항 0.9 m/s (`desired_linear_vel`).
+  올리며 로컬 costmap 5 -> 6 m, mppi `prune_distance` 1.7 -> 3.2 m. 바퀴 컨트롤러 상한 2.0 m/s, drive_guard 가속 1.0 m/s^2.
   최저 속도는 바퀴 문턱(0.5 rad/s = 0.06 m/s, `luco_drive_guard` calibrate_drive 실측) 위로: 도착 직전 0.12, 감속 0.15 m/s.
 - 컨트롤러를 MPPI 에서 RPP 로 바꾼 이유: 로봇 PC 에서 MPPI 가 10 Hz 도 못 맞추고, 바퀴가 안 도는 작은 명령(0.03 m/s)을 냄.
   RPP 는 장애물을 스스로 돌아가지 않음 (충돌 예상 시 멈춤, 전역 경로 1 Hz 재계획이 돌아가는 길을 줌).

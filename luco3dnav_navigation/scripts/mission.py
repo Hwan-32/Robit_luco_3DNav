@@ -147,7 +147,7 @@ class Mission(Node):
         # 주행 컨트롤러 / 전역 플래너 (stack_cmd 로 Nav2 를 띄울 때 controller:= planner:= 로 붙임)
         self.choices = {'controller': nav_choices('controllers'), 'planner': nav_choices('planners')}
         self.nav_config = {}
-        for k, default in (('controller', 'rpp'), ('planner', 'smac2d')):
+        for k, default in (('controller', 'mppi'), ('planner', 'lattice')):
             v = dp(k, default).value
             if v not in self.choices[k]:
                 self.get_logger().warn(f'{k}:={v} 없음 -> {default} (고를 수 있는 것: {self.choices[k]})')

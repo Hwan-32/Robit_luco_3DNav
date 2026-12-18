@@ -163,8 +163,8 @@ def generate_launch_description():
                               description='true: 위치추정 + Nav2 를 출발할 때 띄우고 끝나면 끔 (센서는 따로 켜 둘 것)'),
         DeclareLaunchArgument('stack_idle_stop', default_value='300.0',
                               description='nav_on_demand: PRECHECK 만 하고 이 초 동안 다음 요청 없으면 끔'),
-        DeclareLaunchArgument('controller', default_value='rpp', description='주행 컨트롤러: rpp | mppi'),
-        DeclareLaunchArgument('planner', default_value='smac2d', description='전역 플래너: smac2d | lattice'),
+        DeclareLaunchArgument('controller', default_value='mppi', description='주행 컨트롤러: mppi | rpp'),
+        DeclareLaunchArgument('planner', default_value='lattice', description='전역 플래너: lattice | smac2d'),
         # 아래는 with_nav 일 때 navigation.launch.py 로 (기본값 = 로봇에서 bringup_luco 와 같이 쓸 때)
         DeclareLaunchArgument('map', default_value=''),
         DeclareLaunchArgument('wheel_odom', default_value='true'),

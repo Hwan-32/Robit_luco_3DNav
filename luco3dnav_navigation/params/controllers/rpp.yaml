@@ -11,7 +11,7 @@ controller_server:
     #  - 장애물을 스스로 돌아가진 않음: 충돌 예상 시 멈추고, 전역 경로(1 Hz 재계획 + STVL)가 돌아가는 길을 줌
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
-      desired_linear_vel: 0.6
+      desired_linear_vel: 0.9           # 0.6 -> 0.9 (2026-12-18 속도 올림, 상한 velocity_smoother 1.0)
       lookahead_dist: 0.6
       min_lookahead_dist: 0.35
       max_lookahead_dist: 1.0
