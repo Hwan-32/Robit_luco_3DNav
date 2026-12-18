@@ -8,6 +8,9 @@ local_frame: lio_world    # 실제로는 lio_odom header.frame_id 를 씀
 update_hz: 5.0
 # map -> lio_world TF 를 마지막 스캔 시각 + tf_future 초로 발행 (Nav2 현재 시각 조회 "미래 요청" 오류 방지, AMCL 방식)
 tf_future: 0.2
+# FAST-LIO 가 이 초 동안 안 오면 위치를 버림 (2026-12-18). localizer 는 bringup 때부터 늘 켜 두고 FAST-LIO 만
+# 미션 때 켜고 끄므로, 다시 켜진 FAST-LIO(lio_world 원점이 새로 잡힘)에 예전 위치를 쓰지 않게. 0 = 안 함
+lio_timeout: 1.0
 
 rough_scan_resolution: 0.25
 rough_map_resolution: 0.25

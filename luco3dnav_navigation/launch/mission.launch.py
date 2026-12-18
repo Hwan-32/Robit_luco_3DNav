@@ -13,9 +13,11 @@ with_nav:=auto (기본): Nav2(bt_navigator)가 이미 떠 있으면(bringup_luco
                        없으면 navigation.launch.py(위치추정 + Nav2)도 같이 띄움. true/false 로 강제.
   스택을 같이 띄워야 하는데 Nav2/위치추정/센서 노드가 하나라도 이미 있으면 에러로 멈춤 (true 로 강제해도).
   두 벌이 뜨면 controller_server 가 목표를 거부하고 IMU 시리얼 포트도 겹침 (2026-12-09 bag). false 는 검사 안 함.
-nav_on_demand:=true (bringup_luco 기본): 위치추정 + Nav2 를 미리 띄우지 않고, 미션 노드가 출발할 때 띄우고 끝나면 끔
+nav_on_demand:=true (bringup_luco 기본): FAST-LIO + Nav2 를 미리 띄우지 않고, 미션 노드가 출발할 때 띄우고 끝나면 끔
   (FAST-LIO + localizer + Nav2 가 대기 중에도 로봇 PC CPU 약 60% 를 썼음, 2026-12-16). 센서 드라이버와 front_drive 는
   안 띄우므로(use_sensors:=false front_drive:=false) bringup 이 늘 켜 둬야 함. with_nav 는 안 봄.
+  localizer + global_localize 는 이 launch 가 처음부터 늘 켜 둠 (2026-12-18, localizer CPU 를 줄여서. 지도를 미리 읽어 둠).
+  FAST-LIO 가 꺼져 있으면 둘 다 쉬고, 다시 켜지면 위치를 처음부터 다시 찾음 (lio_timeout).
 wait_start:=true : 미리 띄워 두고 /mission/start (std_srvs/Trigger) 호출 때 출발. 끝난 뒤 다시 호출하면 다시 출발.
 controller:=rpp|mppi, planner:=smac2d|lattice : Nav2 주행 컨트롤러 / 전역 플래너 처음 값 (navigation.launch.py 와 같음).
   nav_on_demand 면 GUI 가 /mission/controller, /mission/planner (std_msgs/String) 로 바꿀 수 있음 (다음 출발부터)
@@ -114,7 +116,15 @@ def nodes(context):
         stack_cmd = ['ros2', 'launch', 'luco3dnav_navigation', 'navigation.launch.py',
                      *([f"map:={lc('map')}"] if lc('map') else []), f"wheel_odom:={lc('wheel_odom')}",
                      f"use_description:={lc('use_description')}", f"use_static_tf:={lc('use_static_tf')}",
-                     'use_sensors:=false', 'use_sim_time:=false', 'front_drive:=false', 'use_rviz:=false']
+                     'use_sensors:=false', 'use_sim_time:=false', 'front_drive:=false', 'use_rviz:=false',
+                     'localizer:=false']
+        # localizer + global_localize 는 늘 켜 둠 (FAST-LIO, 센서, TF 는 안 띄움)
+        sim = 'false' if lc('use_sensors').lower() == 'true' else 'true'
+        out.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(get_package_share_directory('luco3dnav_bringup'), 'launch',
+                                                       'localization.launch.py')),
+            launch_arguments={'map': lc('map'), 'lio': 'false', 'use_map_server': 'false', 'use_rviz': 'false',
+                              'use_sim_time': sim}.items()))
     elif need_nav(lc('with_nav').lower(), lc('use_sensors').lower() == 'true'):
         out.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(share, 'launch', 'navigation.launch.py')),

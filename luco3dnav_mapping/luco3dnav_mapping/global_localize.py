@@ -9,6 +9,8 @@
 4. /localizer/relocalize 로 현재 자세를 넘기고 /localizer/relocalize_check 로 성공 확인. 그 뒤 추적은 localizer 가 함
    (TF map -> lio_world).
 실패하거나 애매하면(대칭 복도 등) 더 모아서 다시 시도. RViz "2D Pose Estimate"(/initialpose)로 직접 줘도 된다.
+FAST-LIO 가 lio_timeout 초 끊겼다 다시 오면(미션 때만 FAST-LIO 를 켜는 bringup, 2026-12-18) 1 부터 다시 한다:
+다시 켠 FAST-LIO 는 lio_world 원점이 새로 잡혀서 예전 결과를 못 씀 (localizer 도 같이 초기화됨). 지도는 그대로 둠.
 target:=amcl (localization.launch.py mode:=2d): 찾은 자세를 localizer 대신 /initialpose 로 AMCL 에 넘기고 끝낸다
 (2D AMCL 은 초기 위치 없이 지도 전체에서 찾는 건 거의 못 해서, 시작 위치만 3D 로 찾아 준다).
 """
@@ -140,6 +142,9 @@ class GlobalLocalize(Node):
         self.retries = dp('retries', 5).value
         self.auto = dp('auto', True).value
         self.warmup = dp('warmup_sec', 1.0).value
+        self.lio_timeout = dp('lio_timeout', 2.0).value   # 0 = 끊김 감지 안 함
+        self.rx = None             # 마지막 odom 을 받은 벽시계 시각
+        self.restart = False
         self.t_lio0 = None
         self.dump = dp('dump_dir', os.environ.get('GLOBAL_LOCALIZE_DUMP', '')).value
         res = dp('raster_res', 0.2).value
@@ -181,6 +186,7 @@ class GlobalLocalize(Node):
         return Rot.from_quat([q.x, q.y, q.z, q.w]), np.array([p.x, p.y, p.z])
 
     def on_odom(self, m):
+        self.rx = time.time()
         self.last_odom = self.pose(m)
         self.last_odom_stamp = m.header.stamp
         self.odom[round(self.stamp(m.header), 3)] = self.last_odom
@@ -205,13 +211,25 @@ class GlobalLocalize(Node):
         p, q = m.pose.pose.position, m.pose.pose.orientation
         self.manual = (Rot.from_quat([q.x, q.y, q.z, q.w]).as_euler('zyx')[0], p.x, p.y)
 
+    def lio_gone(self):
+        """FAST-LIO 가 오다가 lio_timeout 초 끊겼으면 모은 것을 버리고 True (다시 오면 처음부터 찾음)"""
+        if self.target == 'amcl' or self.lio_timeout <= 0 or self.rx is None or \
+                time.time() - self.rx < self.lio_timeout:
+            return False
+        self.get_logger().info(f'FAST-LIO {self.lio_timeout:.0f}초 끊김 -> 다시 켜지면 위치를 처음부터 찾음')
+        self.rx, self.t_lio0, self.last_odom, self.last_odom_stamp = None, None, None, None
+        self.odom.clear()
+        self.clouds = []
+        self.restart = True
+        return True
+
     # ------------------------------------------------------------------
     def wait_scans(self, sec):
         self.clouds = []
         t_first = None
         while rclpy.ok():
             rclpy.spin_once(self, timeout_sec=0.1)
-            if self.manual:
+            if self.manual or self.lio_gone():
                 return None
             if self.clouds and t_first is None:
                 t_first = self.clouds[0][0]
@@ -248,6 +266,8 @@ class GlobalLocalize(Node):
         end = time.time() + 0.2
         while time.time() < end:
             rclpy.spin_once(self, timeout_sec=0.02)
+        if self.lio_gone() or self.last_odom is None:    # 계산하는 사이 FAST-LIO 가 꺼짐
+            return False
         R_lb, t_lb = self.last_odom
         return self.relocalize(R * R_lb, R.apply(t_lb) + t)
 
@@ -298,13 +318,18 @@ class GlobalLocalize(Node):
             return 1
         attempt, sec = 0, self.collect
         while rclpy.ok():
+            if self.restart:
+                self.restart, self.done, self.manual = False, False, None
+                attempt, sec = 0, self.collect
             if self.manual or not self.auto or attempt >= self.retries:
                 if not self.manual and not self.done:
                     log.warn('자동 위치 찾기 안 함/실패 -> RViz "2D Pose Estimate" 로 위치를 찍어 주세요')
-                while rclpy.ok() and not self.manual:
+                while rclpy.ok() and not self.manual and not self.lio_gone():
                     rclpy.spin_once(self, timeout_sec=0.1)
                 if not rclpy.ok():
                     break
+                if self.restart:
+                    continue
                 yaw, x, y = self.manual
                 self.manual = None
                 z = self.M.floor
@@ -326,6 +351,8 @@ class GlobalLocalize(Node):
                 sec *= 2
                 continue
             R, t, sc, second = r
+            if self.last_odom is None:
+                continue
             R_lb, t_lb = self.last_odom
             R_mb, t_mb = R * R_lb, R.apply(t_lb) + t
             e = R_mb.as_euler('zyx', degrees=True)

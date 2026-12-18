@@ -1,3 +1,4 @@
+#include <chrono>
 #include <queue>
 #include <mutex>
 #include <filesystem>
@@ -30,6 +31,10 @@ struct NodeConfig
     // map -> local_frame TF 를 마지막 odom 시각보다 이만큼(초) 미래 시각으로 발행 (AMCL transform_tolerance 와 같은 방식).
     // 원본은 스캔 시각 그대로라 TF 가 늘 현재보다 늦어 Nav2 의 현재 시각 조회가 "미래 요청" 오류가 됨. 0 = 원본 동작
     double tf_future = 0.0;
+    // FAST-LIO 가 이만큼(초, 벽시계) 안 오면 위치를 버리고 처음 상태로 (2026-12-18). 0 = 원본 동작 (계속 유지)
+    // localizer 를 늘 켜 두고 FAST-LIO 만 미션 때 켜고 끄면, 다시 켠 FAST-LIO 는 lio_world 원점이 새로 잡혀서
+    // 예전 map -> lio_world 가 틀림. 초기화하면 relocalize_check 가 false 가 되고 global_localize 가 다시 찾음
+    double lio_timeout = 0.0;
 };
 
 struct NodeState
@@ -49,6 +54,7 @@ struct NodeState
     M3D last_offset_r = M3D::Identity(); // map_localmap_r
     V3D last_offset_t = V3D::Zero();     // map_localmap_t
     M4F initial_guess = M4F::Identity();
+    std::chrono::steady_clock::time_point last_rx;   // 마지막 스캔을 받은 벽시계 시각
 };
 
 class LocalizerNode : public rclcpp::Node
@@ -98,6 +104,8 @@ public:
         m_config.update_hz = config["update_hz"].as<double>();
         if (config["tf_future"])
             m_config.tf_future = config["tf_future"].as<double>();
+        if (config["lio_timeout"])
+            m_config.lio_timeout = config["lio_timeout"].as<double>();
 
         m_localizer_config.rough_scan_resolution = config["rough_scan_resolution"].as<double>();
         m_localizer_config.rough_map_resolution = config["rough_map_resolution"].as<double>();
@@ -113,6 +121,12 @@ public:
     {
         if (!m_state.message_received)
             return;
+        if (m_config.lio_timeout > 0.0 &&
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - m_state.last_rx).count() > m_config.lio_timeout)
+        {
+            resetState();
+            return;
+        }
 
         rclcpp::Duration diff = rclcpp::Clock().now() - m_state.last_send_tf_time;
 
@@ -187,11 +201,26 @@ public:
                              odom_msg->pose.pose.position.y,
                              odom_msg->pose.pose.position.z);
         m_state.last_message_time = odom_msg->header.stamp;
+        m_state.last_rx = std::chrono::steady_clock::now();
         if (!m_state.message_received)
         {
             m_state.message_received = true;
             m_config.local_frame = odom_msg->header.frame_id;
         }
+    }
+
+    // FAST-LIO 가 끊김 -> 처음 켰을 때와 같은 상태 (TF 안 냄, 위치 못 찾음). 지도는 그대로 둠
+    void resetState()
+    {
+        RCLCPP_INFO(this->get_logger(), "FAST-LIO %.1f s 끊김 -> 위치 초기화 (다시 켜지면 global_localize 가 다시 찾음)",
+                    m_config.lio_timeout);
+        m_state.message_received = false;
+        m_state.service_received = false;
+        m_state.localize_success = false;
+        m_state.last_offset_r = M3D::Identity();
+        m_state.last_offset_t = V3D::Zero();
+        m_state.initial_guess = M4F::Identity();
+        m_state.last_sent_tf_stamp = builtin_interfaces::msg::Time();
     }
 
     void sendBroadCastTF(builtin_interfaces::msg::Time &time)

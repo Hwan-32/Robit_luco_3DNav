@@ -11,6 +11,7 @@
   localization:=none : 위치 추정 없이 (map -> odom TF 를 다른 곳에서 줄 때, 시뮬레이션 등)
   controller:=rpp|mppi      주행 컨트롤러 (params/controllers/, 기본 rpp). 주파수도 파일마다 따로 (rpp 20 Hz, mppi 10 Hz)
   planner:=smac2d|lattice   전역 경로 플래너 (params/planners/, 기본 smac2d)
+  localizer:=false          localizer + global_localize 는 안 띄움 (bringup 이 늘 켜 둔 것을 씀, 미션 노드가 띄울 때)
   도착 접근용 Graceful 컨트롤러는 항상 같이 로드됨 (nav2.yaml, 미션 노드가 /follow_path 로 부름)
 
 구성: [localization.launch.py: 센서 + TF + FAST-LIO + localizer + global_localize] + map_server(map_yaml -> /map)
@@ -120,7 +121,7 @@ def generate_launch_description():
     share = get_package_share_directory('luco3dnav_navigation')
     bringup = get_package_share_directory('luco3dnav_bringup')
     passthrough = ['map', 'use_sensors', 'use_sim_time', 'wheel_odom', 'use_description', 'use_static_tf',
-                   'imu_port']
+                   'imu_port', 'localizer']
     not_rviz_only = UnlessCondition(LaunchConfiguration('rviz_only'))
     return LaunchDescription([
         DeclareLaunchArgument('map', default_value='', description='기준 지도 폴더 (기본: maps/nav)'),
@@ -150,6 +151,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_rviz', default_value='true'),
         DeclareLaunchArgument('front_drive', default_value='true',
                               description='false: front_drive 를 따로 켜 둔 경우 (bringup_luco nav_on_demand, 미션 노드가 이 launch 를 띄울 때)'),
+        DeclareLaunchArgument('localizer', default_value='true',
+                              description='false: localizer + global_localize 를 따로 켜 둔 경우 (bringup_luco nav_on_demand)'),
         DeclareLaunchArgument('rviz_only', default_value='false', description='true: RViz 만 (개발 PC 원격 보기)'),
 
         GroupAction(condition=not_rviz_only, actions=[
