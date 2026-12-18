@@ -160,7 +160,7 @@ local_costmap:
           vertical_fov_angle: 0.523       # VLP-16 +-15도
           vertical_fov_padding: 0.05
           horizontal_fov_angle: 6.29
-          decay_acceleration: 5.0
+          decay_acceleration: 1.0         # 2026-12-19: 5 -> 1. 의자 다리/좌석처럼 스캔마다 찍혔다 안 찍혔다 하는 물체가 5 배 빨리 지워져 밀고 감
           model_type: 1                   # 3D 라이다
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
