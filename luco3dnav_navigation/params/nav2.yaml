@@ -106,7 +106,12 @@ local_costmap:
       height: 6
       resolution: 0.05
       footprint: "[[0.31, 0.23], [0.31, -0.23], [-0.37, -0.23], [-0.37, 0.23]]"
-      plugins: ["stvl_layer", "inflation_layer"]
+      # 2026-12-18: static_layer 추가. 없으면 MPPI 가 2D 지도에서 막힌 곳(라이다엔 안 찍히는 벽/금지 구역)으로 들어감
+      plugins: ["static_layer", "stvl_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: true
+        map_topic: /map
       # STVL: 장애물 칸(voxel)이 시간이 지나면 저절로 사라짐 -> 사람이 지나간 자국이 안 남음 (로컬: 1.5초).
       # 라이다 시야(수평 360, 수직 +-15도, 0.5~5 m) 안인데 다시 안 찍히면 decay_acceleration 으로 더 빨리 지움.
       # 주의: 라이다 사각(0.5 m 안, 낮은 물체는 더 멀리까지)으로 들어간 물체도 voxel_decay 뒤에는 사라짐
