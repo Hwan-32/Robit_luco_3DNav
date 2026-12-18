@@ -128,7 +128,7 @@ local_costmap:
         observation_sources: lidar_mark lidar_clear
         lidar_mark:
           data_type: PointCloud2
-          topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽+0.07 m) 상자 안 점 제거
+          topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽) 상자 안 점 제거
           sensor_frame: velodyne
           marking: true
           clearing: false
@@ -144,7 +144,7 @@ local_costmap:
         lidar_clear:
           enabled: true
           data_type: PointCloud2
-          topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽+0.07 m) 상자 안 점 제거
+          topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽) 상자 안 점 제거
           sensor_frame: velodyne
           marking: false
           clearing: true
@@ -197,7 +197,7 @@ global_costmap:
         observation_sources: lidar_mark lidar_clear
         lidar_mark:
           data_type: PointCloud2
-          topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽+0.07 m) 상자 안 점 제거
+          topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽) 상자 안 점 제거
           sensor_frame: velodyne
           marking: true
           clearing: false
@@ -213,7 +213,7 @@ global_costmap:
         lidar_clear:
           enabled: true
           data_type: PointCloud2
-          topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽+0.07 m) 상자 안 점 제거
+          topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽) 상자 안 점 제거
           sensor_frame: velodyne
           marking: false
           clearing: true
@@ -327,7 +327,7 @@ collision_monitor:
     observation_sources: ["lidar"]
     lidar:
       type: "pointcloud"
-      topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽+0.07 m) 상자 안 점 제거
+      topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽) 상자 안 점 제거
       min_height: 0.15
       max_height: 0.6                     # 2026-12-18 사용자: 0.8 -> 0.6 (costmap 과 같게)
       enabled: true
