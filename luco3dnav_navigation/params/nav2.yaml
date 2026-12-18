@@ -113,7 +113,7 @@ local_costmap:
       stvl_layer:
         plugin: "spatio_temporal_voxel_layer/SpatioTemporalVoxelLayer"
         enabled: true
-        voxel_decay: 5.0                # 2026-12-18: 1.5 -> 5.0. 낮은 물체는 가까워지면 라이다 빔 아래로 들어가 안 보임 (10 cm 물체는 약 1 m 밖에서만) -> 닿을 때까지 기억. 시야 안은 decay_acceleration 으로 빨리 지움
+        voxel_decay: 3.0                # 2026-12-18: 1.5 -> 5.0 -> 3.0 (사용자). 낮은 물체는 가까워지면 라이다 빔 아래로 들어가 안 보임 (10 cm 물체는 약 1 m 밖에서만) -> 닿을 때까지 기억. 시야 안은 decay_acceleration 으로 빨리 지움
         decay_model: 0                  # 0 = 선형 (voxel_decay 초 뒤 사라짐)
         voxel_size: 0.05
         track_unknown_space: true
