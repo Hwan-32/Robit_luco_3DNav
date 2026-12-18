@@ -134,7 +134,7 @@ local_costmap:
           clearing: false
           obstacle_range: 4.0
           min_obstacle_height: 0.05       # 2026-12-18 사용자: 0.2 -> 0.05 (낮은 바닥 장애물도 MPPI 가 피하게). 바닥 노이즈로 막히면 올릴 것. 로컬만
-          max_obstacle_height: 0.65       # 2026-11-30 사용자: 0.8 -> 0.65 (로봇 높이 0.46 m + 여유). 로컬만
+          max_obstacle_height: 0.6        # 2026-11-30 사용자: 0.8 -> 0.65, 2026-12-18: 0.65 -> 0.6 (로봇 높이 0.46 m + 여유). 로컬만
           expected_update_rate: 0.0
           observation_persistence: 0.0
           inf_is_valid: false
