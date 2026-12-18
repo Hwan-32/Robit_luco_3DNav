@@ -94,7 +94,8 @@ def nodes(context):
         # GUI(luco_monitor) 표시용: 따로 프로세스. WiFi 전송이 막혀도 Nav2 용 body_cloud_nav 는 안 늦어짐 (body_filter.py 설명)
         Node(package='luco3dnav_navigation', executable='body_filter.py', name='gui_cloud', output='screen',
              parameters=[sim, {'input': '/fastlio2/body_cloud_nav', 'output': '/fastlio2/gui_cloud',
-                               'box': False, 'max_rate': 2.0, 'stride': 2}]),
+                               'box': False, 'max_rate': 2.0, 'stride': 2,
+                               'level': False}]),   # 입력이 이미 보정된 body_cloud_nav
         Node(package='nav2_map_server', executable='map_server', name='map_server', output='screen',
              parameters=[params, sim, {'yaml_filename': map_yaml}]),
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager', name='lifecycle_manager_map',
