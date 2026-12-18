@@ -12,7 +12,7 @@ planner_server:
       max_iterations: 1000000
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
-      cost_travel_multiplier: 2.0         # 클수록 장애물에서 멀리 (좁은 통로는 가운데로)
+      cost_travel_multiplier: 6.0         # 클수록 장애물에서 멀리. 2026-12-18: 2 -> 6 (bag 코스트맵 101 케이스 오프라인 비교: 외곽 접촉 경로 20 -> 17%, 꺾임 -29%, 길이 +0.3%)
       use_final_approach_orientation: false
       smoother:
         max_iterations: 1000
