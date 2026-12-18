@@ -12,15 +12,14 @@
      waiting_start -> localizing -> waiting_nav -> navigating <i>/<n> <이름> -> succeeded | failed: <이유>
      한 단계만 실행했으면 succeeded <단계> (예: succeeded PRECHECK)
    /mission/cancel (std_srvs/Trigger) 로 중간에 멈춤 (현재 목표 취소).
-5. stack_cmd 가 있으면 (bringup_luco 기본, nav_on_demand:=true) FAST-LIO + Nav2 를
-   출발할 때 이 명령으로 띄우고 끝나면 끔 (2026-12-16, 대기 중 CPU 60% 절약). 센서 드라이버와 front_drive 는 bringup 이 늘 켬.
-   localizer + global_localize 는 mission.launch.py 가 늘 켜 둠 (2026-12-18). FAST-LIO 가 끊기면 둘 다 위치를 버리고
-   다시 켜지면 처음부터 찾음 -> 끈 뒤 다시 켤 때 STACK_RESTART_GAP 초를 기다려 예전 위치를 '찾음'으로 보지 않게.
+5. stack_cmd 가 있으면 (bringup_luco 기본, nav_on_demand:=true) Nav2 를
+   출발할 때 이 명령으로 띄우고 끝나면 끔. 위치추정(FAST-LIO + localizer + global_localize)은 mission.launch.py 가
+   처음부터 늘 켜 둠 (2026-12-18, 출발 때 위치를 다시 찾느라 9 초씩 걸렸음). 센서 드라이버와 front_drive 는 bringup 이 늘 켬.
    PRECHECK 만 성공했으면 NAV_TO_ZONE 을 위해 켜 둠 (stack_idle_stop 초 동안 다음 요청이 없으면 끔).
    Nav2 가 이미 떠 있으면(따로 띄운 경우) 그걸 쓰고 끄지 않음.
 
 6. GOTO (GUI 지도에서 찍은 곳으로, 미션 목록과 별개. wait_start:=true 일 때만):
-   /mission/goto/start (Trigger) -> 위치추정 + Nav2 켜고 준비되면 상태 goto ready
+   /mission/goto/start (Trigger) -> Nav2 켜고 위치추정 확인, 준비되면 상태 goto ready
    /mission/goto (geometry_msgs/PoseStamped, map) 로 목표를 받으면 이동. yaw 는 도착했을 때 정면(카메라 쪽) 방향
    (Nav2 에는 +180도 해서 보냄). 이동 중 새 목표가 오면 그쪽으로 바꿈. 도착하면 스택을 끄고 끝.
    상태는 /mission/status 에 앞에 'goto ' 를 붙여 냄: goto localizing -> goto waiting_nav -> goto ready
@@ -103,10 +102,6 @@ def nav_choices(folder):
     return sorted(f[:-5] for f in os.listdir(d) if f.endswith('.yaml'))
 
 
-# 스택을 끈 뒤 다시 켜기까지 최소 간격 [s]. localizer lio_timeout(1 s), global_localize lio_timeout(2 s) 보다 길게
-STACK_RESTART_GAP = 3.0
-
-
 def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
 
@@ -125,9 +120,8 @@ class Mission(Node):
         self.goals = load_goals(self.goals_file)
         self.stack_cmd = [a for a in dp('stack_cmd', ['']).value if a]
         self.stack_idle_stop = dp('stack_idle_stop', 300.0).value
-        self.stack = None               # 이 노드가 띄운 위치추정 + Nav2 (subprocess.Popen)
+        self.stack = None               # 이 노드가 띄운 Nav2 (subprocess.Popen)
         self.stack_idle_since = None
-        self.stack_stopped = 0.0        # 마지막으로 스택을 끈 시각 (time.time())
         # GOSTART 정밀 정렬 (Nav2 도착 뒤)
         self.align = dp('align', True).value
         self.align_xy_tol = dp('align_xy_tol', 0.05).value              # m
@@ -200,14 +194,14 @@ class Mission(Node):
         self.get_logger().info(f'목표 {len(self.goals)}개 ({self.goals_file}): {names}')
         self.publish_config()
 
-    # ---- 위치추정 + Nav2 를 미션 때만 ----
+    # ---- Nav2 를 미션 때만 (위치추정은 늘 켜져 있음) ----
     def stack_running(self):
         return self.stack is not None and self.stack.poll() is None
 
     def stack_error(self):
         """이 노드가 띄운 스택이 혼자 끝나 버렸으면 그 이유"""
         if self.stack is not None and self.stack.poll() is not None:
-            return f'위치추정 + Nav2 launch 가 끝나 버림 (코드 {self.stack.returncode}, 위 로그 확인)'
+            return f'Nav2 launch 가 끝나 버림 (코드 {self.stack.returncode}, 위 로그 확인)'
         return None
 
     def start_stack(self):
@@ -218,11 +212,8 @@ class Mission(Node):
             self.get_logger().info('Nav2 가 이미 떠 있음 -> 그걸 씀 (이 노드가 끄지 않음, '
                                    f'컨트롤러/플래너 선택 {self.config_str()} 은 적용 안 됨)')
             return
-        gap = STACK_RESTART_GAP - (time.time() - self.stack_stopped)
-        if gap > 0:     # 늘 켜 둔 localizer 가 FAST-LIO 끊김을 알아채고 위치를 버릴 때까지
-            time.sleep(gap)
         cmd = self.stack_cmd + [f'{k}:={v}' for k, v in self.nav_config.items()]
-        self.get_logger().info('위치추정 + Nav2 켬: ' + ' '.join(cmd))
+        self.get_logger().info('Nav2 켬: ' + ' '.join(cmd))
 
         def child_setup():
             # 미션 노드가 어떻게 죽든(SIGKILL 포함) launch 도 SIGINT 를 받아 같이 끝남 (PR_SET_PDEATHSIG = 1)
@@ -234,7 +225,7 @@ class Mission(Node):
         p, self.stack, self.stack_idle_since = self.stack, None, None
         if p is None or p.poll() is not None:
             return
-        self.get_logger().info(f'위치추정 + Nav2 끔{" (" + why + ")" if why else ""}')
+        self.get_logger().info(f'Nav2 끔{" (" + why + ")" if why else ""}')
         # ros2 launch 는 SIGINT 를 받으면 자식 노드들을 차례로 끔. 안 끝나면 SIGTERM, 그래도 남으면 그룹째 SIGKILL
         for sig, wait in ((signal.SIGINT, 20.0), (signal.SIGTERM, 5.0)):
             try:
@@ -250,7 +241,6 @@ class Mission(Node):
         except (ProcessLookupError, PermissionError):
             pass
         p.wait()
-        self.stack_stopped = time.time()
 
     # ---- 컨트롤러 / 플래너 선택 ----
     def config_str(self):
@@ -736,7 +726,7 @@ class Mission(Node):
         run = list(names)
         if self.stack_cmd and 'PRECHECK' not in run and not self.stack_running():
             # 스택이 꺼져 있는데 NAV_TO_ZONE 만 누름 -> PRECHECK(켜기 + 위치추정 + Nav2 준비)부터 (2026-12-16 GUI 단계 버튼)
-            self.get_logger().info('위치추정 + Nav2 가 꺼져 있음 -> PRECHECK 부터')
+            self.get_logger().info('Nav2 가 꺼져 있음 -> PRECHECK 부터')
             run = ['PRECHECK'] + run
         if 'PRECHECK' in run:
             self.status('localizing')   # GUI 가 이 상태부터 라이다 점을 받음. 스택이 뜨는 몇 초도 위치추정으로 봄
