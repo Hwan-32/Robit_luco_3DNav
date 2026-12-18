@@ -10,7 +10,7 @@
   bag 시험 (로봇은 안 움직이지만 경로 계획·costmap·속도 명령 확인): use_sensors:=false + ros2 bag play <bag> --clock
   localization:=none : 위치 추정 없이 (map -> odom TF 를 다른 곳에서 줄 때, 시뮬레이션 등)
   controller:=mppi|rpp      주행 컨트롤러 (params/controllers/, 기본 mppi). 주파수도 파일마다 따로 (rpp 20 Hz, mppi 10 Hz)
-  planner:=lattice|smac2d   전역 경로 플래너 (params/planners/, 기본 lattice)
+  planner:=smac2d|lattice   전역 경로 플래너 (params/planners/, 기본 smac2d)
   localizer:=false          localizer + global_localize 는 안 띄움 (bringup 이 늘 켜 둔 것을 씀, 미션 노드가 띄울 때)
   도착 접근용 Graceful 컨트롤러는 항상 같이 로드됨 (nav2.yaml, 미션 노드가 /follow_path 로 부름)
 
@@ -135,7 +135,7 @@ def generate_launch_description():
                               description='공통 Nav2 설정 (컨트롤러/플래너는 아래 두 인자로 따로)'),
         DeclareLaunchArgument('controller', default_value='mppi',
                               description='주행 컨트롤러: params/controllers/<이름>.yaml (mppi | rpp)'),
-        DeclareLaunchArgument('planner', default_value='lattice',
+        DeclareLaunchArgument('planner', default_value='smac2d',
                               description='전역 경로 플래너: params/planners/<이름>.yaml (lattice | smac2d)'),
         DeclareLaunchArgument('cmd_vel_out', default_value='/drive_guard/cmd_vel',
                               description='최종 속도 명령 토픽. 기본은 바퀴 감시 노드(luco_drive_guard) 입력, '
