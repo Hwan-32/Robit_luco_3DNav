@@ -99,7 +99,7 @@ ros2 topic pub --once /mission/goto geometry_msgs/msg/PoseStamped \
 `params/victim_search.yaml` 의 `victim.enable: true` 면 미션 단계가 `PRECHECK -> NAV_TO_ZONE -> VICTIM` 이 된다
 (`/mission/start` 한 번에 끝까지, 따로: `ros2 service call /mission/step/victim std_srvs/srv/Trigger`).
 
-1. 원점 `victim.origin` (기본 map (0, 0)) 으로 Nav2
+1. 둘러볼 곳 `victim.origin` (실측 map (-0.354, 0.691), 113.6도) 으로 Nav2. 장애물로 정확히 못 가도 `origin_near_radius`(0.8 m) 안에서 `origin_near_timeout`(8 초) 넘게 헤매거나 Nav2 가 실패하면 그 자리에서 시작
 2. `/arm_hardware` 를 active 로 (unconfigured 면 configure 부터) -> `arm_up_path` 대로 팔을 들어 둘러보기 자세
 3. `scan_joint1_deg` 각도마다 joint1 만 돌려 멈추고 손목 카메라로 검출 (`/victim_detector/wrist/detect`).
    같은 상자를 `min_hits` 번 보면 멈추고, 상자를 화면 가운데에 두고 한 번 더 찍음

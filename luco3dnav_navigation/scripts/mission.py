@@ -123,6 +123,8 @@ def nav_choices(folder):
 VICTIM_DEFAULTS = {
     'enable': False,
     'origin': [0.0, 0.0, 0.0],
+    'origin_near_radius': 0.8,
+    'origin_near_timeout': 8.0,
     'arm_lifecycle': '/arm_hardware',
     'arm_action': '/arm_controller/follow_joint_trajectory',
     'arm_joints': ['arm_joint1', 'arm_joint2', 'arm_joint3', 'arm_joint4'],
@@ -608,6 +610,8 @@ class Mission(Node):
         g = lambda k: self.get_parameter(f'victim.{k}').value  # noqa: E731
         o = list(g('origin'))           # x, y, yaw_deg (라이다 쪽, goals 와 같은 기준)
         self.victim_origin = {'name': 'origin', 'x': float(o[0]), 'y': float(o[1]), 'yaw': math.radians(float(o[2]))}
+        self.origin_near_radius = float(g('origin_near_radius'))
+        self.origin_near_timeout = float(g('origin_near_timeout'))
         self.arm_lifecycle = g('arm_lifecycle')
         self.arm_action = g('arm_action')
         self.arm_joints = list(g('arm_joints'))
@@ -647,15 +651,63 @@ class Mission(Node):
         if len(self.arm_up_path) < n or len(self.arm_up_path) % n:
             return (f'victim.arm_up_path 미설정 (관절 {n}개씩 이어 붙인 자세 목록, 마지막 = 둘러보기 자세). '
                     'params/victim_search.yaml')
-        o = self.victim_origin
-        self.status(f"victim origin ({o['x']:.2f}, {o['y']:.2f})")
-        err = self.go(o)
+        err = self.victim_go_origin()
         if err:
-            return f'원점 이동 실패 ({err})'
+            return err
         target, err = self.victim_scan()
         if err:
             return err
         return self.victim_approach(target)
+
+    def victim_go_origin(self):
+        """둘러볼 곳으로. 장애물로 정확히 못 가도 origin_near_radius 안에서 origin_near_timeout 초 넘게 헤매거나
+        Nav2 가 실패하면 그 자리에서 시작 (멈추고 None). 반경 밖에서 실패하면 재시도 뒤 실패 이유"""
+        from tf2_ros import Buffer, TransformListener
+        o = self.victim_origin
+        buf = Buffer()
+        listener = TransformListener(buf, self, spin_thread=False)
+        state = {'since': None, 'gave_up': False}
+
+        def dist():
+            try:
+                t = buf.lookup_transform(self.frame, self.base_frame, rclpy.time.Time())
+            except Exception:
+                return None
+            return math.hypot(t.transform.translation.x - o['x'], t.transform.translation.y - o['y'])
+
+        def near_too_long():
+            d = dist()
+            if d is None or d > self.origin_near_radius:
+                state['since'] = None
+                return False
+            if state['since'] is None:
+                state['since'] = time.time()
+            if time.time() - state['since'] > self.origin_near_timeout:
+                state['gave_up'] = True
+            return state['gave_up']
+        try:
+            for k in range(self.retries + 1):
+                if self.cancelled:
+                    return '취소됨'
+                self.status(f"victim origin ({o['x']:.2f}, {o['y']:.2f})" + (f' (재시도 {k})' if k else ''))
+                err = self.go(o, abort=near_too_long)
+                if self.cancelled:
+                    return '취소됨'
+                d = dist()
+                if err is None:
+                    return None
+                if state['gave_up'] or (d is not None and d <= self.origin_near_radius):
+                    why = (f'{self.origin_near_timeout:.0f}초 넘게 못 맞춤' if state['gave_up'] else err)
+                    self.cmd(0.0, 0.0)
+                    self.get_logger().warn(f'둘러볼 곳 근처 {d:.2f} m 에서 시작 ({why})')
+                    self.status(f'victim origin 근처 {d:.2f} m 에서 시작')
+                    return None
+                self.get_logger().warn(f'둘러볼 곳 이동 실패 ({err}), 남은 거리 '
+                                       + ('?' if d is None else f'{d:.2f} m'))
+                time.sleep(3.0)
+            return f'둘러볼 곳 이동 실패 ({err})'
+        finally:
+            listener.unregister()
 
     def arm_power(self, on):
         """arm_hardware lifecycle: on = active (unconfigured 면 configure 부터), off = inactive (팔을 home 으로 접고 토크 끔)"""

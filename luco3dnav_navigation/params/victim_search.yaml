@@ -7,7 +7,13 @@ mission:
   ros__parameters:
     victim:
       enable: true
-      origin: [0.0, 0.0, 0.0]            # 둘러볼 곳 x, y, yaw_deg (map, yaw 는 라이다 쪽 = goals 와 같은 기준)
+      # 둘러볼 곳 x, y, yaw_deg (map, yaw 는 라이다 쪽 = goals 와 같은 기준).
+      # 2026-12-21 실측 (tf2_echo map base_footprint 4 번 평균: -0.354, 0.691, 113.6도)
+      origin: [-0.354, 0.691, 113.6]
+      # 장애물로 정확히 못 갈 때: 둘러볼 곳에서 origin_near_radius 안에 들어온 뒤 origin_near_timeout 초 안에 못 끝내면
+      # (헤매면) 그 자리에서 멈추고 둘러보기 시작. Nav2 가 실패해도 이 안이면 그 자리에서 시작
+      origin_near_radius: 0.8            # m
+      origin_near_timeout: 8.0           # s
       # 팔 (luco_arm_grasp). arm_lifecycle 을 active 로 켜고, 끝나면 inactive (팔을 home 으로 접고 토크 끔, 팬에 U2D2 비켜 줌)
       arm_lifecycle: /arm_hardware       # "" 이면 전원은 건드리지 않음 (그때는 arm_home_pose 로 접음)
       arm_action: /arm_controller/follow_joint_trajectory
