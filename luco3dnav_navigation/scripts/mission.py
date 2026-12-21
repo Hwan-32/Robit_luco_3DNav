@@ -139,7 +139,7 @@ VICTIM_DEFAULTS = {
     'center_on_found': True,
     'standoff': 0.7,
     'final_advance': 0.4,
-    'final_min_center_dist': 0.45,
+    'final_min_center_dist': 0.35,
     'final_lateral_tol': 0.015,
     'detector': '/victim_detector',
     'far_camera': 'wrist',
@@ -921,7 +921,7 @@ class Mission(Node):
 
     def victim_advance(self, buf, anchor, normal):
         """정렬 뒤 상자 쪽(정면 = 카메라 쪽 = base_footprint -x)으로 final_advance 만큼 다가감.
-        상자 면에서 로봇 중심까지 final_min_center_dist 보다는 가까이 안 감 (정면 끝 0.37 m + 틈, 상자를 밀지 않게).
+        상자 면에서 로봇 중심까지 final_min_center_dist 보다는 가까이 안 감 (0.25 m 는 상자를 밀었고 0.45 m 는 멂 -> 0.35 m).
         가면서 옆 어긋남(상자 중심선에서 로봇 중심까지)도 고침 (2026-12-21: fine_align 은 위치 5 cm, 돌고 나면 10 cm 까지
         허용이라 상자 중심이 옆으로 벗어날 때가 있었음): 상자 중심선 위 목표점을 향해 살짝 틀어서 직진하고, 끝에 정면으로 다시 돌림.
         Nav2 경로 계획 없이 짧게 끊어 움직임 (fine_align 과 같은 방식)"""
