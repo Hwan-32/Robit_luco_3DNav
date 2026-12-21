@@ -11,7 +11,8 @@
 하는 일
   1. 떠 있는 미션 노드(/mission, bringup_luco)에 yaml 의 victim.* 값을 넣음 -> yaml 고치고 다시 실행하면 바로 반영
      (미션 노드는 VICTIM 을 시작할 때마다 설정을 다시 읽음. 노드/bringup 재시작 필요 없음)
-  2. 확인: /mission/step/victim, /victim_detector, 카메라 깊이 토픽
+  2. 확인: /mission/step/victim, /victim_detector, 카메라 깊이 토픽 (bringup 은 컬러만 켜므로 깊이가 없으면
+     카메라 노드 파라미터로 켜고, 끝나면 다시 끔. --no-depth-toggle 이면 안 켬)
   3. /mission/step/victim 호출 -> /mission/status 를 따라가며 출력 -> succeeded / failed 로 끝
   Ctrl+C: /mission/cancel (팔은 접고 끝남, 최대 60 초 기다림). 한 번 더 Ctrl+C 면 바로 나감
 
@@ -37,6 +38,7 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 PKG = 'luco3dnav_navigation'
+DEPTH_ON = {'enable_depth': True, 'align_depth.enable': True}
 
 
 def default_yaml():
@@ -159,6 +161,13 @@ class Tester(Node):
         print(f'  설정 {len(msgs)}개 넣음 <- {path}')
         return None
 
+    def set_bools(self, node_name, values):
+        req = SetParameters.Request(parameters=[
+            Parameter(name=k, value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=v))
+            for k, v in values.items()])
+        res = self.call(SetParameters, f'{node_name}/set_parameters', req, timeout=5.0)
+        return res is not None and all(r.successful for r in res.results)
+
     def wait_status(self, after, timeout):
         """after 이후에 바뀐 다음 상태 (없으면 None)"""
         with self.cond:
@@ -197,6 +206,7 @@ def main():
     ap.add_argument('--no-load', action='store_true', help='설정 안 넣음 (미션 노드 값 그대로)')
     ap.add_argument('--start-detector', action='store_true', help='victim_detector 가 없으면 여기서 띄움 (로봇 PC)')
     ap.add_argument('--no-check', action='store_true', help='카메라 깊이 토픽 확인 건너뜀')
+    ap.add_argument('--no-depth-toggle', action='store_true', help='깊이가 꺼져 있어도 켜지 않음 (그냥 멈춤)')
     ap.add_argument('--pause', type=float, default=3.0, help='반복 사이 쉬는 초')
     args = ap.parse_args(rclpy.utilities.remove_ros_args(sys.argv)[1:])
 
@@ -208,6 +218,7 @@ def main():
     spin = threading.Thread(target=ex.spin, daemon=True)
     spin.start()
     detector = None
+    depth_on = []           # 이 스크립트가 깊이를 켠 카메라 노드 (끝나면 끔)
     stop = {'n': 0, 't': 0.0}
 
     def on_sigint(sig, frm):
@@ -258,13 +269,20 @@ def main():
                 topic = ((det_cfg.get(cam) or {}).get('depth_topic')
                          or {'wrist': '/camera/camera', 'head': '/head/camera'}.get(cam, f'/{cam}/camera')
                          + '/aligned_depth_to_color/image_raw')
-                if node.has_topic(topic, 3.0):
+                if node.has_topic(topic, 2.0):
                     print(f'  O {cam} 깊이 {topic}')
-                else:
-                    print(f'  X {cam} 깊이 토픽 없음 {topic}\n'
-                          '    카메라를 depth:=true 로: ros2 launch luco3dnav_bringup cameras.launch.py depth:=true\n'
-                          '    (그냥 해 보려면 --no-check)')
-                    return 1
+                    continue
+                # bringup 은 카메라를 컬러만 켬 -> 시험 동안만 깊이를 켜고 끝나면 끔 (realsense 4.x 는 실행 중에 바꿀 수 있음)
+                cam_node = topic.split('/aligned_depth_to_color')[0]
+                if not args.no_depth_toggle and node.set_bools(cam_node, DEPTH_ON):
+                    depth_on.append(cam_node)
+                    if node.has_topic(topic, 10.0):
+                        print(f'  O {cam} 깊이 켬 ({cam_node}, 시험 끝나면 끔)')
+                        continue
+                print(f'  X {cam} 깊이 토픽 없음 {topic}\n'
+                      f'    카메라 노드 {cam_node} 가 없거나 깊이를 못 켬. '
+                      'ros2 launch luco3dnav_bringup cameras.launch.py depth:=true 로 켜거나 --no-check')
+                return 1
         print('  RViz: rviz_luco 의 Victim 묶음 (검출 영상 = Victim Camera)')
 
         results = []
@@ -283,6 +301,9 @@ def main():
                                                 if results else ''))
         return 0 if results and good == len(results) else 1
     finally:
+        for cam_node in depth_on:
+            ok = node.set_bools(cam_node, {k: False for k in DEPTH_ON})
+            print(f"  {cam_node} 깊이 {'끔' if ok else '끄기 실패 (ros2 param set ' + cam_node + ' enable_depth false)'}")
         if detector is not None and detector.poll() is None:
             os.killpg(detector.pid, signal.SIGINT)
             try:
