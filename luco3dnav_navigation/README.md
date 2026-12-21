@@ -107,7 +107,7 @@ Nav2 가 꺼져 있으면 PRECHECK(위치추정 + Nav2 준비)부터 하고, 끝
 4. 올린 경로를 거꾸로 내리고 `/arm_hardware` inactive (home 으로 접고 토크 끔). 취소/실패해도 팔은 접음
 5. 상자 **정면** 앞 `standoff`(0.7 m) 로 Nav2 + `fine_align`. 로봇 정면(카메라 쪽)이 상자를 봄
 6. 헤드 카메라로 다시 보고(`/victim_detector/head/detect`) 목표를 고쳐 `fine_align` (최대 `refine_tries` 번)
-7. 방향은 그대로 상자 쪽으로 `final_advance`(0.4 m) 직진. 넘치지 않게 남은 거리의 80 %, 최대 20 cm 씩 끊어 가고 3 cm 안이면 멈춤. 상자 면에서 로봇 중심까지 `final_min_center_dist`(0.25 m) 보다 가까이는 안 감
+7. 상자 쪽으로 `final_advance`(0.4 m) 다가감. 넘치지 않게 남은 거리의 80 %, 최대 20 cm 씩 끊어 가고 3 cm 안이면 멈춤. 상자 면에서 로봇 중심까지 `final_min_center_dist`(0.45 m, 정면 끝과 약 8 cm) 보다 가까이는 안 감 (0.25 m 일 때 상자를 밀었음). 상자 중심선에서 옆으로 `final_lateral_tol`(1.5 cm) 넘게 벗어나 있으면 중심선 쪽으로 최대 25도 틀어서 가고, 끝에 다시 정면으로 돌림
 
 상태: `victim origin -> victim arm up -> victim scanning joint1 <각>도: .. -> victim found (x, y) -> victim approaching (x, y)
 -> (정렬) -> victim aligned (x, y) -> succeeded`, 못 찾으면 `failed: victim box 못 찾음 ..`.

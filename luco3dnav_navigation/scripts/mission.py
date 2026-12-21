@@ -139,7 +139,8 @@ VICTIM_DEFAULTS = {
     'center_on_found': True,
     'standoff': 0.7,
     'final_advance': 0.4,
-    'final_min_center_dist': 0.25,
+    'final_min_center_dist': 0.45,
+    'final_lateral_tol': 0.015,
     'detector': '/victim_detector',
     'far_camera': 'wrist',
     'near_camera': 'head',
@@ -626,6 +627,7 @@ class Mission(Node):
         self.victim_standoff = float(g('standoff'))
         self.final_advance = float(g('final_advance'))
         self.final_min_center = float(g('final_min_center_dist'))
+        self.final_lateral_tol = float(g('final_lateral_tol'))
         self.victim_detector = g('detector')
         self.victim_far_cam = g('far_camera')
         self.victim_near_cam = g('near_camera')
@@ -918,37 +920,70 @@ class Mission(Node):
         self.victim_marker_pub.publish(arr)
 
     def victim_advance(self, buf, anchor, normal):
-        """정렬 뒤 상자 쪽(정면 = 카메라 쪽 = base_footprint -x)으로 final_advance 만큼 직진 (방향은 안 바꿈).
-        상자 면에서 로봇 중심까지 final_min_center_dist 보다는 가까이 안 감. Nav2 경로 계획 없이 짧게 끊어 움직임 (fine_align 과 같은 방식)"""
-        n = (normal[0] / math.hypot(*normal), normal[1] / math.hypot(*normal))
+        """정렬 뒤 상자 쪽(정면 = 카메라 쪽 = base_footprint -x)으로 final_advance 만큼 다가감.
+        상자 면에서 로봇 중심까지 final_min_center_dist 보다는 가까이 안 감 (정면 끝 0.37 m + 틈, 상자를 밀지 않게).
+        가면서 옆 어긋남(상자 중심선에서 로봇 중심까지)도 고침 (2026-12-21: fine_align 은 위치 5 cm, 돌고 나면 10 cm 까지
+        허용이라 상자 중심이 옆으로 벗어날 때가 있었음): 상자 중심선 위 목표점을 향해 살짝 틀어서 직진하고, 끝에 정면으로 다시 돌림.
+        Nav2 경로 계획 없이 짧게 끊어 움직임 (fine_align 과 같은 방식)"""
+        k = math.hypot(*normal)
+        n = (normal[0] / k, normal[1] / k)
+        t = (-n[1], n[0])                                                   # 면을 따라 옆 방향
+        face_yaw = math.atan2(n[1], n[0])           # 정면(-x)이 상자를 볼 때 base_footprint +x = 상자에서 멀어지는 쪽 = n
+        def where(pose):                            # (상자 면에서 로봇 중심까지, 중심선에서 옆으로)
+            rx, ry = pose[0] - anchor[0], pose[1] - anchor[1]
+            return rx * n[0] + ry * n[1], rx * t[0] + ry * t[1]
         pose = self.robot_pose(buf)
         if pose is None:
             return f'TF {self.frame}->{self.base_frame} 없음'
-        d0 = (pose[0] - anchor[0]) * n[0] + (pose[1] - anchor[1]) * n[1]     # 상자 면에서 로봇 중심까지
+        d0, e0 = where(pose)
         target = max(d0 - self.final_advance, self.final_min_center)
-        self.get_logger().info(f'상자 쪽 직진: 면까지 {d0:.2f} m -> {target:.2f} m'
+        self.get_logger().info(f'상자 쪽 직진: 면까지 {d0:.2f} m -> {target:.2f} m, 옆 어긋남 {e0 * 100:+.0f} cm'
                                + (' (final_min_center_dist 에서 멈춤)' if target > d0 - self.final_advance else ''))
-        eff = 0.8
+        eff = [0.8, 0.8]
         end = time.time() + self.align_timeout
-        for _ in range(10):
+        for _ in range(15):
             if self.cancelled:
                 return '취소됨'
             pose = self.robot_pose(buf)
             if pose is None:
                 return f'TF {self.frame}->{self.base_frame} 없음'
-            d = (pose[0] - anchor[0]) * n[0] + (pose[1] - anchor[1]) * n[1]
+            d, e = where(pose)
             left = d - target
-            self.status(f'victim advancing 면까지 {d:.2f} m (남은 {left * 100:.0f} cm)')
-            if left < 0.03 or time.time() > end:          # 상자 쪽: 3 cm 모자란 건 그대로 (넘치는 것보다 나음)
+            self.status(f'victim advancing 면까지 {d:.2f} m (남은 {left * 100:.0f} cm, 옆 {e * 100:+.0f} cm)')
+            if time.time() > end:
                 break
-            # 상자 쪽이라 넘치지 않게: 한 번에 남은 거리의 80 %, 최대 20 cm 씩 다가감 (끝 5 cm 는 그대로)
-            step = left if left < 0.05 else min(0.8 * left, 0.2)
-            eff = self.move(buf, 0, -step, pose, eff)       # -x = 정면(카메라 쪽) = 상자 쪽
+            if left < 0.03:     # 상자 쪽: 3 cm 모자란 건 그대로 (넘치는 것보다 나음). 옆은 더 못 고침
+                break
+            # 가는 방향: 지금 위치 -> 중심선 위 목표점 (옆 어긋남이 작으면 그냥 정면 그대로)
+            # 틀어 가는 각도는 25도까지 (상자 가까이서 크게 돌면 모서리가 상자를 침. 남은 건 못 고침)
+            off = math.atan2(e, left) if abs(e) > self.final_lateral_tol else 0.0   # 뒤(-x)로 가므로 +off = 옆 -e 쪽
+            off = max(-math.radians(25.0), min(math.radians(25.0), off))
+            turn = wrap(face_yaw + off - pose[2])
+            if abs(turn) > math.radians(3.0):
+                eff[1] = self.move(buf, 1, turn, pose, eff[1])
+                continue
+            dist = left / math.cos(off)
+            # 상자 쪽이라 넘치지 않게: 한 번에 남은 거리의 80 %, 최대 20 cm 씩 (끝 5 cm 는 그대로)
+            step = dist if dist < 0.05 else min(0.8 * dist, 0.2)
+            eff[0] = self.move(buf, 0, -step, pose, eff[0])       # -x = 정면(카메라 쪽) = 상자 쪽
+        # 마지막: 다시 상자 정면으로
+        for _ in range(6):
+            if self.cancelled:
+                return '취소됨'
+            pose = self.robot_pose(buf)
+            if pose is None:
+                break
+            yaw_err = wrap(face_yaw - pose[2])
+            if abs(yaw_err) <= self.align_yaw_tol or time.time() > end + 10.0:
+                break
+            eff[1] = self.move(buf, 1, yaw_err, pose, eff[1])
         self.cmd(0.0, 0.0)
         pose = self.robot_pose(buf)
         if pose is not None:
-            d = (pose[0] - anchor[0]) * n[0] + (pose[1] - anchor[1]) * n[1]
-            self.get_logger().info(f'상자 쪽 직진 끝: 면까지 {d:.2f} m ({(d0 - d) * 100:.0f} cm 전진)')
+            d, e = where(pose)
+            self.get_logger().info(f'상자 쪽 직진 끝: 면까지 {d:.2f} m ({(d0 - d) * 100:.0f} cm 전진), '
+                                   f'옆 어긋남 {e0 * 100:+.0f} -> {e * 100:+.0f} cm, '
+                                   f'방향 오차 {math.degrees(wrap(face_yaw - pose[2])):+.1f}도')
         return None
 
     def victim_goal(self, anchor, normal):
