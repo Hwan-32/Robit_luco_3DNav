@@ -250,7 +250,9 @@ def main():
                 return 1
         with open(path) as f:
             det_cfg = ((yaml.safe_load(f) or {}).get('victim_detector') or {}).get('ros__parameters') or {}
-        if not node.has_service('/victim_detector/wrist/detect', 3.0):
+        cams = det_cfg.get('cameras') or ['wrist', 'head']
+        det_srv = f'/victim_detector/{cams[0]}/detect'
+        if not node.has_service(det_srv, 3.0):
             if not args.start_detector:
                 print('  X /victim_detector 없음: mission.launch.py 가 victim_detector:=true 로 떠야 함.\n'
                       '    임시로 여기서 띄우려면 (로봇 PC 에서) --start-detector')
@@ -260,12 +262,12 @@ def main():
             cmd = ([py] if os.path.exists(py) else []) + [exe, '--ros-args', '--params-file', path]
             print('  .. victim_detector 띄움: ' + ' '.join(cmd))
             detector = subprocess.Popen(cmd, start_new_session=True)
-            if not node.has_service('/victim_detector/wrist/detect', 20.0):
+            if not node.has_service(det_srv, 20.0):
                 print('  X victim_detector 가 안 뜸 (위 로그)')
                 return 1
         print('  O victim_detector')
         if not args.no_check:
-            for cam in det_cfg.get('cameras') or ['wrist', 'head']:
+            for cam in cams:
                 topic = ((det_cfg.get(cam) or {}).get('depth_topic')
                          or {'wrist': '/camera/camera', 'head': '/head/camera'}.get(cam, f'/{cam}/camera')
                          + '/aligned_depth_to_color/image_raw')
