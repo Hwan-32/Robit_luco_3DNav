@@ -38,7 +38,8 @@ from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 PKG = 'luco3dnav_navigation'
-DEPTH_ON = {'enable_depth': True, 'align_depth.enable': True}
+DEPTH_ON = [('enable_depth', True), ('align_depth.enable', True)]       # 이 순서로 켜고
+DEPTH_OFF = [('align_depth.enable', False), ('enable_depth', False)]    # 거꾸로 끔
 
 
 def default_yaml():
@@ -162,11 +163,15 @@ class Tester(Node):
         return None
 
     def set_bools(self, node_name, values):
-        req = SetParameters.Request(parameters=[
-            Parameter(name=k, value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=v))
-            for k, v in values.items()])
-        res = self.call(SetParameters, f'{node_name}/set_parameters', req, timeout=5.0)
-        return res is not None and all(r.successful for r in res.results)
+        """파라미터를 하나씩 차례로 (realsense 는 한 요청에 둘을 넣으면 're-enable the stream' 만 하고 깊이를 안 켬)"""
+        for k, v in values:
+            req = SetParameters.Request(parameters=[
+                Parameter(name=k, value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=v))])
+            res = self.call(SetParameters, f'{node_name}/set_parameters', req, timeout=10.0)
+            if res is None or not all(r.successful for r in res.results):
+                return False
+            time.sleep(1.0)         # 스트림 다시 켜는 동안
+        return True
 
     def wait_status(self, after, timeout):
         """after 이후에 바뀐 다음 상태 (없으면 None)"""
@@ -304,7 +309,7 @@ def main():
         return 0 if results and good == len(results) else 1
     finally:
         for cam_node in depth_on:
-            ok = node.set_bools(cam_node, {k: False for k in DEPTH_ON})
+            ok = node.set_bools(cam_node, DEPTH_OFF)
             print(f"  {cam_node} 깊이 {'끔' if ok else '끄기 실패 (ros2 param set ' + cam_node + ' enable_depth false)'}")
         if detector is not None and detector.poll() is None:
             os.killpg(detector.pid, signal.SIGINT)
