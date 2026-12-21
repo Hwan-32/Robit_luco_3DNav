@@ -137,6 +137,8 @@ VICTIM_DEFAULTS = {
     'max_range': 4.0,
     'center_on_found': True,
     'standoff': 0.7,
+    'final_advance': 0.4,
+    'final_min_center_dist': 0.25,
     'detector': '/victim_detector',
     'far_camera': 'wrist',
     'near_camera': 'head',
@@ -624,6 +626,8 @@ class Mission(Node):
         self.victim_max_range = float(g('max_range'))
         self.victim_center = bool(g('center_on_found'))
         self.victim_standoff = float(g('standoff'))
+        self.final_advance = float(g('final_advance'))
+        self.final_min_center = float(g('final_min_center_dist'))
         self.victim_detector = g('detector')
         self.victim_far_cam = g('far_camera')
         self.victim_near_cam = g('near_camera')
@@ -915,6 +919,40 @@ class Mission(Node):
             arr.markers.append(t)
         self.victim_marker_pub.publish(arr)
 
+    def victim_advance(self, buf, anchor, normal):
+        """정렬 뒤 상자 쪽(정면 = 카메라 쪽 = base_footprint -x)으로 final_advance 만큼 직진 (방향은 안 바꿈).
+        상자 면에서 로봇 중심까지 final_min_center_dist 보다는 가까이 안 감. Nav2 경로 계획 없이 짧게 끊어 움직임 (fine_align 과 같은 방식)"""
+        n = (normal[0] / math.hypot(*normal), normal[1] / math.hypot(*normal))
+        pose = self.robot_pose(buf)
+        if pose is None:
+            return f'TF {self.frame}->{self.base_frame} 없음'
+        d0 = (pose[0] - anchor[0]) * n[0] + (pose[1] - anchor[1]) * n[1]     # 상자 면에서 로봇 중심까지
+        target = max(d0 - self.final_advance, self.final_min_center)
+        self.get_logger().info(f'상자 쪽 직진: 면까지 {d0:.2f} m -> {target:.2f} m'
+                               + (' (final_min_center_dist 에서 멈춤)' if target > d0 - self.final_advance else ''))
+        eff = 0.8
+        end = time.time() + self.align_timeout
+        for _ in range(10):
+            if self.cancelled:
+                return '취소됨'
+            pose = self.robot_pose(buf)
+            if pose is None:
+                return f'TF {self.frame}->{self.base_frame} 없음'
+            d = (pose[0] - anchor[0]) * n[0] + (pose[1] - anchor[1]) * n[1]
+            left = d - target
+            self.status(f'victim advancing 면까지 {d:.2f} m (남은 {left * 100:.0f} cm)')
+            if left < 0.03 or time.time() > end:          # 상자 쪽: 3 cm 모자란 건 그대로 (넘치는 것보다 나음)
+                break
+            # 상자 쪽이라 넘치지 않게: 한 번에 남은 거리의 80 %, 최대 20 cm 씩 다가감 (끝 5 cm 는 그대로)
+            step = left if left < 0.05 else min(0.8 * left, 0.2)
+            eff = self.move(buf, 0, -step, pose, eff)       # -x = 정면(카메라 쪽) = 상자 쪽
+        self.cmd(0.0, 0.0)
+        pose = self.robot_pose(buf)
+        if pose is not None:
+            d = (pose[0] - anchor[0]) * n[0] + (pose[1] - anchor[1]) * n[1]
+            self.get_logger().info(f'상자 쪽 직진 끝: 면까지 {d:.2f} m ({(d0 - d) * 100:.0f} cm 전진)')
+        return None
+
     def victim_goal(self, anchor, normal):
         x, y, front = vg.approach_goal(anchor, normal, self.victim_standoff)
         return {'name': 'victim', 'x': x, 'y': y, 'yaw': wrap(front + math.pi), 'precise': True}   # Nav2 = 라이다 쪽
@@ -961,6 +999,10 @@ class Mission(Node):
                     return '취소됨'
                 if dxy < self.victim_done_xy and dyaw < self.victim_done_yaw:
                     break
+            if self.final_advance > 0.0:
+                err = self.victim_advance(buf, anchor, normal)
+                if err:
+                    return err
             self.status(f"victim aligned ({anchor[0]:.2f}, {anchor[1]:.2f})")
             return None
         finally:

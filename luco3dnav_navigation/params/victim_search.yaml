@@ -38,6 +38,10 @@ mission:
       max_range: 4.0                     # 이보다 먼 검출은 버림 (m)
       center_on_found: true              # 찾으면 상자를 화면 가운데에 두고 한 번 더 찍음
       standoff: 0.7                      # 상자 면에서 로봇 중심(base_footprint)까지 (m). 헤드 카메라에 상자가 보이는 거리
+      # 정렬(헤드 카메라로 다시 보기) 끝난 뒤 방향 그대로 상자 쪽으로 직진 (2026-12-21 사용자: 40 cm 더 가까이). 0 이면 안 함
+      # Nav2 footprint 기준 정면 끝은 중심에서 0.37 m -> 0.7 - 0.4 = 0.3 m 면 계산상 닿음. 첫 시험에서 간격 확인할 것
+      final_advance: 0.4                 # m
+      final_min_center_dist: 0.25        # 상자 면에서 로봇 중심까지 이보다 가까이는 안 감 (m, 추정 오차 대비)
       detector: /victim_detector
       far_camera: wrist                  # 둘러볼 때
       near_camera: head                  # 앞에 서서 다시 볼 때 (팔 접은 뒤라 헤드)
