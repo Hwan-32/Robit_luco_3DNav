@@ -20,8 +20,8 @@ nav_on_demand:=true (bringup_luco 기본): 위치추정(FAST-LIO + localizer + g
   - 센서 드라이버, 로봇 모델/TF, front_drive 는 bringup 이 줌 (use_sensors:=false). with_nav 는 안 봄.
   - FAST-LIO 가 죽었다 다시 뜨면 localizer / global_localize 가 알아채고 위치를 다시 찾음 (lio_timeout).
 wait_start:=true : 미리 띄워 두고 /mission/start (std_srvs/Trigger) 호출 때 출발. 끝난 뒤 다시 호출하면 다시 출발.
-victim_params:=<yaml> : VICTIM 단계 (목표 다 돈 뒤 원점 -> 팔로 둘러보며 victim box 찾기 -> 정면 접근) 설정.
-  기본 params/victim_search.yaml (victim.enable). victim_detector:=false 면 검출 노드를 안 띄움.
+victim_params:=<yaml> : VICTIM 단계 (/mission/step/victim: 원점 -> 팔로 둘러보며 victim box 찾기 -> 정면 접근) 설정.
+  기본 params/victim_search.yaml. victim_detector:=false 면 검출 노드를 안 띄움.
 controller:=rpp|mppi, planner:=smac2d|lattice : Nav2 주행 컨트롤러 / 전역 플래너 처음 값 (navigation.launch.py 와 같음).
   nav_on_demand 면 GUI 가 /mission/controller, /mission/planner (std_msgs/String) 로 바꿀 수 있음 (다음 출발부터)
 """
@@ -179,7 +179,7 @@ def generate_launch_description():
         DeclareLaunchArgument('controller', default_value='mppi', description='주행 컨트롤러: mppi | rpp'),
         DeclareLaunchArgument('planner', default_value='smac2d', description='전역 플래너: smac2d | lattice'),
         DeclareLaunchArgument('victim_params', default_value='',
-                              description='VICTIM 단계 설정 (기본: 패키지 params/victim_search.yaml, victim.enable 로 켜고 끔)'),
+                              description='VICTIM 단계 설정 (기본: 패키지 params/victim_search.yaml)'),
         DeclareLaunchArgument('victim_detector', default_value='true',
                               description='victim box 검출 노드 같이 띄우기 (VICTIM 단계에 필요, 카메라 깊이 켤 것)'),
         # 아래는 with_nav 일 때 navigation.launch.py 로 (기본값 = 로봇에서 bringup_luco 와 같이 쓸 때)

@@ -44,10 +44,12 @@
    주행 중에 바꾸면 다음 출발부터. 현재 값은 /mission/nav_config (String, 마지막 값 유지) "controller=rpp planner=smac2d".
    Nav2 를 따로 띄운 경우(stack_cmd 없음 / 이미 떠 있던 Nav2)는 적용 안 됨 (경고).
 
-10. VICTIM (victim.enable, params/victim_search.yaml, 2026-12-21): NAV_TO_ZONE 뒤 victim.origin 으로 이동
+10. VICTIM (params/victim_search.yaml, 2026-12-21): /mission/step/victim 으로만 (task planner 4단계 VICTIM_BOX 시작).
+   /mission/start (3단계 NAV_3D: PRECHECK -> NAV_TO_ZONE) 에는 안 들어감 (2026-12-21, 목표 주행과 상자 찾기는 별개).
+   victim.origin 으로 이동
    -> /arm_hardware active, arm_up_path 로 팔 들기 -> scan_joint1_deg 마다 손목 카메라 검출 (victim_detector)
    -> 팔 내리고 inactive -> 상자 정면 앞 standoff 로 Nav2 + fine_align -> 헤드 카메라로 다시 보고 정렬.
-   /mission/step/victim 으로 따로. 상태 victim origin -> victim arm up -> victim scanning .. -> victim found ..
+   상태 victim origin -> victim arm up -> victim scanning .. -> victim found ..
      -> victim approaching .. -> victim aligned .. -> succeeded
 
 goals_file 형식 (map 좌표, 기준 지도가 바뀌면 다시 잡아야 함):
@@ -121,7 +123,6 @@ def nav_choices(folder):
 
 # VICTIM 설정 기본값 (params/victim_search.yaml 이 덮어씀, 설명은 거기에)
 VICTIM_DEFAULTS = {
-    'enable': False,
     'origin': [0.0, 0.0, 0.0],
     'origin_near_radius': 0.8,
     'origin_near_timeout': 8.0,
@@ -203,11 +204,10 @@ class Mission(Node):
         self.stack_config = None        # 지금 떠 있는 (이 노드가 띄운) 스택의 nav_config
         self.align_pub = self.create_publisher(
             TwistStamped, dp('align_cmd_topic', '/cmd_vel_smoothed').value, 10)
-        # VICTIM: 목표 다 돈 뒤 원점 -> 팔 들고 둘러보며 victim box 찾기 -> 정면 접근 (params/victim_search.yaml)
+        # VICTIM (/mission/step/victim 만): 원점 -> 팔 들고 둘러보며 victim box 찾기 -> 정면 접근 (params/victim_search.yaml)
         # VICTIM 을 시작할 때마다 다시 읽음 -> 로봇에서 ros2 param set / victim_test --yaml 로 고쳐 가며 시험 (노드 재시작 없이)
         for k, d in VICTIM_DEFAULTS.items():
             dp(f'victim.{k}', d)
-        self.victim_enable = self.get_parameter('victim.enable').value
         self.load_victim()
 
         cb = ReentrantCallbackGroup()
@@ -218,8 +218,6 @@ class Mission(Node):
             self.create_subscription(String, f'/mission/{k}', lambda m, k=k: self.on_config(k, m.data), 1,
                                      callback_group=cb)
         self.steps = {'PRECHECK': self.precheck, 'NAV_TO_ZONE': self.nav_to_zone}    # 실행 순서대로
-        if self.victim_enable:          # /mission/start 순서에 넣음. /mission/step/victim 은 enable 과 상관없이 있음
-            self.steps['VICTIM'] = self.victim
         self.step_funcs = dict(self.steps, VICTIM=self.victim)
         self.request = None             # 실행할(실행 중인) 단계 이름 목록
         self.lock = threading.Lock()
@@ -251,7 +249,7 @@ class Mission(Node):
         self.arm = None                 # FollowJointTrajectory (arm_action 이 바뀌면 다시 만듦)
         # RViz 디버깅: 고른 상자, 정면 법선, 접근 목표 (rviz/navigation.rviz)
         self.victim_marker_pub = self.create_publisher(MarkerArray, '/mission/victim_markers', latched)
-        self.get_logger().info(f"VICTIM {'켬' if self.victim_enable else '끔 (/mission/step/victim 으로만)'}: "
+        self.get_logger().info('VICTIM (/mission/step/victim 으로만): '
                                + self.victim_summary())
         names = ', '.join(f"{g['name']}({g['x']:.2f}, {g['y']:.2f}, {math.degrees(g['yaw']):.0f}도)"
                           for g in self.goals)

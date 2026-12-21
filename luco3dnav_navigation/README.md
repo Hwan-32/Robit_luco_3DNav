@@ -96,8 +96,9 @@ ros2 topic pub --once /mission/goto geometry_msgs/msg/PoseStamped \
 
 ## VICTIM 단계 (victim box 찾아 정면 접근, 2026-12-21)
 
-`params/victim_search.yaml` 의 `victim.enable: true` 면 미션 단계가 `PRECHECK -> NAV_TO_ZONE -> VICTIM` 이 된다
-(`/mission/start` 한 번에 끝까지, 따로: `ros2 service call /mission/step/victim std_srvs/srv/Trigger`).
+목표 주행(`/mission/start` = `PRECHECK -> NAV_TO_ZONE`, task planner 3단계 NAV_3D)과는 별개.
+`/mission/step/victim` 으로만 시작한다 (task planner 4단계 VICTIM_BOX 가 시작할 때 부름, 손으로: `ros2 service call /mission/step/victim std_srvs/srv/Trigger`).
+Nav2 가 꺼져 있으면 PRECHECK(위치추정 + Nav2 준비)부터 하고, 끝나면 `succeeded VICTIM`. 설정은 `params/victim_search.yaml`.
 
 1. 둘러볼 곳 `victim.origin` (실측 map (-0.354, 0.691), 113.6도) 으로 Nav2. 장애물로 정확히 못 가도 `origin_near_radius`(0.8 m) 안에서 `origin_near_timeout`(8 초) 넘게 헤매거나 Nav2 가 실패하면 그 자리에서 시작
 2. `/arm_hardware` 를 active 로 (unconfigured 면 configure 부터) -> `arm_up_path` 대로 팔을 들어 둘러보기 자세
@@ -146,7 +147,6 @@ victim_luco --no-load  # 설정은 안 넣고 미션 노드 값 그대로
   depth_switch 의 `<카메라>.status_users` 에 이 토픽이 들어 있어야 깊이가 켜진다. 없으면 victim_test 가 그렇게 알려 주고 멈춤.
   depth_switch 가 없을 때(카메라만 따로 띄운 경우)는 시험 동안만 카메라 파라미터로 직접 켜고 끝나면 끔 (`--no-depth-toggle` 이면 안 켬).
   확인 건너뛰기 `--no-check`, 검출 노드를 여기서 띄우기 `--start-detector` (로봇 PC 에서만)
-- `victim.enable: false` 여도 `/mission/step/victim` 은 있음 (`/mission/start` 순서에만 안 들어감)
 - Ctrl+C: `/mission/cancel` -> 팔을 내려 접고 `failed: 취소됨` 으로 끝남. 잠시 뒤 한 번 더 누르면 기다리지 않고 나감
 - 처음 한 번은 로봇에서 `colcon build` 뒤 `bringup_luco` 를 다시 켜야 함 (새 미션 노드 + victim_detector)
 
