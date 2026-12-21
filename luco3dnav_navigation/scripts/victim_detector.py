@@ -12,6 +12,8 @@
   .optical_frame (URDF 프레임. realsense frame_id 는 URDF 와 안 이어져 있음), .camera_offset (optical 원점 -> 컬러 렌즈, m)
   깊이 필요: cameras.launch.py depth:=true (align_depth).
 구독은 detect 를 처음 부를 때 만들고 idle_unsubscribe 초 동안 안 부르면 끊음 (평소에는 영상 대역폭 안 씀).
+구독하는 동안 <카메라>.status_topic (기본 /victim_detector/<카메라>/status) 에 'running' -> lucoCV depth_switch_node 가
+깊이를 켬 (그 노드의 <카메라>.status_users 에 이 토픽이 들어 있어야 함). 끊으면 'idle'.
 
 모델: lucoCV box_openvino_model (supply_box / victim_box, YOLO 세그). 추론 코드는 lucoCV box_pose/detector.py 를 옮겨 옴.
 openvino 는 ~/venvs/vision 에 있으면 mission.launch.py 가 그 python 으로 띄움.
@@ -33,9 +35,10 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallb
 from rclpy.duration import Duration
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
@@ -138,6 +141,13 @@ class Camera:
         self.optical_frame = dp('optical_frame', f'{name}_camera_optical_frame')
         # box_pose.yaml 의 헤드 값 (D435 컬러 렌즈는 카메라 가운데에서 왼쪽). 손목도 같은 D435 라 같게 둠
         self.offset = np.array(dp('camera_offset', [-0.0325, 0.0, -0.0023]), dtype=float)
+        # 깊이 요청: lucoCV depth_switch_node 는 깊이 쓰는 노드가 없으면 enable_depth 를 계속 끔.
+        # 구독하는 동안 이 토픽에 'running' (마지막 값 유지) -> depth_switch 의 <카메라>.status_users 에 이 토픽이 있으면 켜 줌
+        self.status_topic = dp('status_topic', f'/victim_detector/{name}/status')
+        self.status_pub = node.create_publisher(
+            String, self.status_topic, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.status_pub.publish(String(data='idle'))
+        self.since = 0.0
         self.K = None
         self.subs = None
         self.last_use = 0.0
@@ -156,7 +166,10 @@ class Camera:
         sync = message_filters.ApproximateTimeSynchronizer([c, d], 5, 0.05)
         sync.registerCallback(self.on_images)
         self.subs = (info, c, d, sync)
-        n.get_logger().info(f'{self.name}: 구독 시작 {self.color_topic}, {self.depth_topic}')
+        self.since = time.time()
+        self.status_pub.publish(String(data='running victim_detector'))
+        n.get_logger().info(f'{self.name}: 구독 시작 {self.color_topic}, {self.depth_topic} '
+                            f'(깊이 요청 {self.status_topic} running)')
 
     def unsubscribe(self):
         if self.subs is None:
@@ -166,7 +179,8 @@ class Camera:
         for s in (c, d):
             self.node.destroy_subscription(s.sub)
         self.subs = None
-        self.node.get_logger().info(f'{self.name}: 구독 끊음 (안 씀)')
+        self.status_pub.publish(String(data='idle'))
+        self.node.get_logger().info(f'{self.name}: 구독 끊음 (안 씀, 깊이 요청 끝)')
 
     def on_info(self, msg):
         self.K = np.array(msg.k, dtype=float).reshape(3, 3)
@@ -180,9 +194,11 @@ class Camera:
                 self.want = 0
                 self.enough.set()
 
-    def collect(self, n, timeout):
+    def collect(self, n, timeout, warmup=0.0):
+        """warmup: 막 구독을 시작했으면(깊이가 이제 켜지는 중) 이만큼 더 기다림"""
         self.last_use = time.time()
         self.subscribe()
+        timeout += max(0.0, warmup - (time.time() - self.since))
         with self.lock:
             self.frames, self.want = [], n
             self.enough.clear()
@@ -212,7 +228,9 @@ class VictimDetector(Node):
         self.z_max = dp('z_max', 1.0)
         self.face_tol = dp('face_tol', 0.02)
         self.min_face_pts = dp('min_face_pts', 30)
-        self.idle_unsub = dp('idle_unsubscribe', 5.0)
+        # 둘러볼 때 각도 사이(팔 이동)에 끊기지 않게 넉넉히. 끊으면 depth_switch 가 깊이를 끔
+        self.idle_unsub = dp('idle_unsubscribe', 20.0)
+        self.depth_warmup = dp('depth_warmup', 6.0)     # 구독(깊이 요청) 뒤 깊이가 켜질 때까지 더 기다림
         names = dp('cameras', ['wrist', 'head'])
 
         self.sub_group = ReentrantCallbackGroup()
@@ -267,9 +285,10 @@ class VictimDetector(Node):
         if self.model_error:
             raise RuntimeError(self.model_error)
         cam = self.cams[name]
-        frames = cam.collect(self.n_frames, self.frame_timeout)
+        frames = cam.collect(self.n_frames, self.frame_timeout, self.depth_warmup)
         if not frames:
-            raise RuntimeError(f'{name}: 영상 안 들어옴 ({cam.color_topic} / {cam.depth_topic}, 깊이 켰는지?)')
+            raise RuntimeError(f'{name}: 영상 안 들어옴 ({cam.color_topic} / {cam.depth_topic}). 카메라 노드가 살아 있는지, '
+                               f'깊이가 켜졌는지 (depth_switch_node 의 {name}.status_users 에 {cam.status_topic})')
         if cam.K is None:
             raise RuntimeError(f'{name}: camera_info 없음 ({cam.info_topic})')
         kernel = np.ones((3, 3), np.uint8)

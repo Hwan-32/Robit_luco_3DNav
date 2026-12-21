@@ -11,8 +11,10 @@
 하는 일
   1. 떠 있는 미션 노드(/mission, bringup_luco)에 yaml 의 victim.* 값을 넣음 -> yaml 고치고 다시 실행하면 바로 반영
      (미션 노드는 VICTIM 을 시작할 때마다 설정을 다시 읽음. 노드/bringup 재시작 필요 없음)
-  2. 확인: /mission/step/victim, /victim_detector, 카메라 깊이 토픽 (bringup 은 컬러만 켜므로 깊이가 없으면
-     카메라 노드 파라미터로 켜고, 끝나면 다시 끔. --no-depth-toggle 이면 안 켬)
+  2. 확인: /mission/step/victim, /victim_detector, 카메라 노드, 깊이
+     - lucoCV depth_switch_node 가 있으면(bringup_luco) 깊이는 그 노드가 관리: victim_detector 가 검출하는 동안
+       /victim_detector/<카메라>/status 에 running 을 내고, depth_switch 의 <카메라>.status_users 에 그 토픽이 있어야 켜짐
+     - 없으면 시험 동안만 카메라 파라미터로 직접 켜고 끝나면 끔 (--no-depth-toggle 이면 안 켬)
   3. /mission/step/victim 호출 -> /mission/status 를 따라가며 출력 -> succeeded / failed 로 끝
   Ctrl+C: /mission/cancel (팔은 접고 끝남, 최대 60 초 기다림). 한 번 더 Ctrl+C 면 바로 나감
 
@@ -162,6 +164,17 @@ class Tester(Node):
         print(f'  설정 {len(msgs)}개 넣음 <- {path}')
         return None
 
+    def get_param(self, node_name, name):
+        """다른 노드의 파라미터 값 하나 (없으면 None)"""
+        res = self.call(GetParameters, f'{node_name}/get_parameters', GetParameters.Request(names=[name]), 5.0)
+        if res is None or not res.values:
+            return None
+        v = res.values[0]
+        T = ParameterType
+        return {T.PARAMETER_BOOL: v.bool_value, T.PARAMETER_INTEGER: v.integer_value,
+                T.PARAMETER_DOUBLE: v.double_value, T.PARAMETER_STRING: v.string_value,
+                T.PARAMETER_STRING_ARRAY: list(v.string_array_value)}.get(v.type)
+
     def set_bools(self, node_name, values):
         """파라미터를 하나씩 차례로 (realsense 는 한 요청에 둘을 넣으면 're-enable the stream' 만 하고 깊이를 안 켬)"""
         for k, v in values:
@@ -272,22 +285,37 @@ def main():
                 return 1
         print('  O victim_detector')
         if not args.no_check:
+            switch = node.has_service('/depth_switch_node/get_parameters', 2.0)
             for cam in cams:
-                topic = ((det_cfg.get(cam) or {}).get('depth_topic')
-                         or {'wrist': '/camera/camera', 'head': '/head/camera'}.get(cam, f'/{cam}/camera')
-                         + '/aligned_depth_to_color/image_raw')
-                if node.has_topic(topic, 2.0):
-                    print(f'  O {cam} 깊이 {topic}')
-                    continue
-                # bringup 은 카메라를 컬러만 켬 -> 시험 동안만 깊이를 켜고 끝나면 끔 (realsense 4.x 는 실행 중에 바꿀 수 있음)
+                cfg = det_cfg.get(cam) or {}
+                topic = cfg.get('depth_topic') or ({'wrist': '/camera/camera', 'head': '/head/camera'}.get(
+                    cam, f'/{cam}/camera') + '/aligned_depth_to_color/image_raw')
                 cam_node = topic.split('/aligned_depth_to_color')[0]
+                status = cfg.get('status_topic') or f'/victim_detector/{cam}/status'
+                if not node.has_service(f'{cam_node}/get_parameters', 3.0):
+                    print(f'  X {cam} 카메라 노드 {cam_node} 없음 (꺼졌거나 시작 때 죽음. bringup 로그에서 '
+                          'realsense2_camera_node "process has died" 확인 -> bringup 다시 켜기)')
+                    return 1
+                if switch:
+                    # depth_switch 가 깊이를 관리: 등록된 상태 토픽에 victim_detector 가 'running' 을 내면 켬
+                    users = node.get_param('/depth_switch_node', f'{cam}.status_users') or []
+                    if status in users:
+                        print(f'  O {cam} 카메라 {cam_node}, 깊이는 검출할 때 depth_switch 가 켬 ({status})')
+                        continue
+                    print(f'  X {cam} 깊이를 켤 수 없음: depth_switch_node 가 깊이를 관리하는데 '
+                          f'{cam}.status_users {users} 에 {status} 가 없음\n'
+                          '    (이대로면 켜도 1~3 초 안에 다시 끔). lucoCV depth_switch_node 설정에 이 토픽을 넣어야 함')
+                    return 1
+                if node.get_param(cam_node, 'enable_depth'):
+                    print(f'  O {cam} 깊이 켜져 있음 ({cam_node})')
+                    continue
+                # depth_switch 없음: 시험 동안만 직접 켜고 끝나면 끔 (realsense 4.x 실행 중 전환, 하나씩 차례로)
                 if not args.no_depth_toggle and node.set_bools(cam_node, DEPTH_ON):
                     depth_on.append(cam_node)
-                    if node.has_topic(topic, 10.0):
+                    if node.get_param(cam_node, 'enable_depth'):
                         print(f'  O {cam} 깊이 켬 ({cam_node}, 시험 끝나면 끔)')
                         continue
-                print(f'  X {cam} 깊이 토픽 없음 {topic}\n'
-                      f'    카메라 노드 {cam_node} 가 없거나 깊이를 못 켬. '
+                print(f'  X {cam} 깊이 꺼져 있음 ({cam_node}). '
                       'ros2 launch luco3dnav_bringup cameras.launch.py depth:=true 로 켜거나 --no-check')
                 return 1
         print('  RViz: rviz_luco 의 Victim 묶음 (검출 영상 = Victim Camera)')

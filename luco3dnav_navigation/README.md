@@ -139,10 +139,12 @@ victim_luco --no-load  # 설정은 안 넣고 미션 노드 값 그대로
 - 실행한 PC 의 **소스 `params/victim_search.yaml`** 의 `victim.*` 값을 로봇 미션 노드에 넣고 시작한다. 미션 노드는 VICTIM 을
   시작할 때마다 설정을 다시 읽으므로 **yaml 고치고 다시 `victim_luco`** 하면 바로 반영 (빌드, bringup 재시작 필요 없음).
   `victim_detector:` 설정(카메라 토픽 등)은 검출 노드가 켜질 때만 읽음 (로봇 쪽 yaml).
-- 시작 전에 확인: `/mission/step/victim`(로봇 미션 노드가 이 빌드인지), `/victim_detector`, 카메라 깊이 토픽. 없으면 이유와 할 일을 출력하고 멈춤.
-  bringup 은 카메라를 컬러만 켜므로, 깊이가 없으면 **시험 동안만 카메라 노드 파라미터(`enable_depth`, `align_depth.enable`)로 켜고
-  끝나면 끔** (realsense 4.58 실행 중 전환 확인, 약 5 초). 안 켜려면 `--no-depth-toggle`, 확인 건너뛰기 `--no-check`,
-  검출 노드를 여기서 띄우기 `--start-detector` (로봇 PC 에서만)
+- 시작 전에 확인: `/mission/step/victim`(로봇 미션 노드가 이 빌드인지), `/victim_detector`, 카메라 노드, 깊이. 안 되면 이유와 할 일을 출력하고 멈춤.
+- **깊이**: bringup(lane_nav)의 lucoCV `depth_switch_node` 가 카메라 깊이를 관리한다 (깊이 쓰는 노드가 없으면 1~3 초 안에 끔).
+  그래서 `victim_detector` 는 카메라를 구독하는 동안 `/victim_detector/<카메라>/status` 에 `running` 을 내고(끊으면 `idle`),
+  depth_switch 의 `<카메라>.status_users` 에 이 토픽이 들어 있어야 깊이가 켜진다. 없으면 victim_test 가 그렇게 알려 주고 멈춤.
+  depth_switch 가 없을 때(카메라만 따로 띄운 경우)는 시험 동안만 카메라 파라미터로 직접 켜고 끝나면 끔 (`--no-depth-toggle` 이면 안 켬).
+  확인 건너뛰기 `--no-check`, 검출 노드를 여기서 띄우기 `--start-detector` (로봇 PC 에서만)
 - `victim.enable: false` 여도 `/mission/step/victim` 은 있음 (`/mission/start` 순서에만 안 들어감)
 - Ctrl+C: `/mission/cancel` -> 팔을 내려 접고 `failed: 취소됨` 으로 끝남. 잠시 뒤 한 번 더 누르면 기다리지 않고 나감
 - 처음 한 번은 로봇에서 `colcon build` 뒤 `bringup_luco` 를 다시 켜야 함 (새 미션 노드 + victim_detector)
