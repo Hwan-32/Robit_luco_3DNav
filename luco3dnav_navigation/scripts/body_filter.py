@@ -4,7 +4,7 @@
   /fastlio2/body_cloud (base_footprint 프레임) -> body_filter -> /fastlio2/body_cloud_nav
 
   VLP-16 은 라이다 중심 0.5 m 안 반사를 안 보냄. 라이다가 앞쪽(x +0.170)에 있어 뒤쪽 몸체 끝(x -0.37)은 이 원 밖이라 찍힐 수 있음.
-  로봇 외곽(충돌 모델 x -0.35~0.29, y +-0.21) + margin 상자 안 점은 높이와 상관없이 버림 (기본 = 외곽 + 0.05 m).
+  로봇 외곽(충돌 모델 x -0.35~0.29, y +-0.21) + margin 상자 안 점은 높이와 상관없이 버림 (기본 = 외곽 + 0.02 m).
   FAST-LIO 입력(/velodyne_points)은 건드리지 않음 (위치 추정용).
   파라미터: x_min x_max y_min y_max (base_footprint = base_link 의 xy), input, output,
           max_rate (Hz, 0 = 들어오는 대로), stride (n 점마다 하나, 1 = 전부), box (false = 상자 제거 안 함)
@@ -44,11 +44,12 @@ class BodyFilter(Node):
     def __init__(self):
         super().__init__('body_filter')
         p = self.declare_parameter
-        # 2026-11-30: 외곽 + 0.2 m -> 2026-12-18: 외곽 그대로 -> 외곽 + 0.05 m (costmap 1 칸).
+        # 2026-11-30: 외곽 + 0.2 m -> 2026-12-18: 외곽 그대로 -> 외곽 + 0.05 m -> 2026-12-21: 외곽 + 0.02 m.
+        # 0.05 면 몸에 붙은 의자가 안 보여 MPPI 가 7 초간 밀고 감 (2026-12-19 bag), 0 이면 5 cm 칸 경계 겹침으로 자주 멈춤.
         # 외곽 그대로면 몸에 붙은 점이 5 cm 칸으로 외곽과 겹쳐 MPPI 가 "이미 충돌" -> Optimizer fail 로 멈춤 (2026-12-19 bag).
         # FAST-LIO lio.yaml lidar_body_box 는 외곽 그대로 (위치 추정용 점은 많을수록 좋음)
-        self.x0, self.x1 = p('x_min', -0.42).value, p('x_max', 0.36).value
-        self.y0, self.y1 = p('y_min', -0.28).value, p('y_max', 0.28).value
+        self.x0, self.x1 = p('x_min', -0.39).value, p('x_max', 0.33).value
+        self.y0, self.y1 = p('y_min', -0.25).value, p('y_max', 0.25).value
         self.max_rate = p('max_rate', 0.0).value
         self.stride = max(1, int(p('stride', 1).value))
         self.box = p('box', True).value
