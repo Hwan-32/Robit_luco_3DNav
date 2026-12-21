@@ -100,16 +100,19 @@ ros2 topic pub --once /mission/goto geometry_msgs/msg/PoseStamped \
 `/mission/step/victim` 으로만 시작한다 (task planner 4단계 VICTIM_BOX 가 시작할 때 부름, 손으로: `ros2 service call /mission/step/victim std_srvs/srv/Trigger`).
 Nav2 가 꺼져 있으면 PRECHECK(위치추정 + Nav2 준비)부터 하고, 끝나면 `succeeded VICTIM`. 설정은 `params/victim_search.yaml`.
 
-1. 둘러볼 곳 `victim.origin` (실측 map (-0.354, 0.691), 113.6도) 으로 Nav2. 장애물로 정확히 못 가도 `origin_near_radius`(0.8 m) 안에서 `origin_near_timeout`(8 초) 넘게 헤매거나 Nav2 가 실패하면 그 자리에서 시작
+1. 둘러볼 곳 `victim.origins` (실측 1번 (0.436, 1.289) 117.5도, 2번 (-2.637, -0.268) 113.8도) 의 1번으로 Nav2 (1번에서 못 찾으면 2번으로 가서 2~4 다시). 장애물로 정확히 못 가도 `origin_near_radius`(0.8 m) 안에서 `origin_near_timeout`(8 초) 넘게 헤매거나 Nav2 가 실패하면 그 자리에서 시작
 2. `/arm_hardware` 를 active 로 (unconfigured 면 configure 부터) -> `arm_up_path` 대로 팔을 들어 둘러보기 자세
-3. `scan_joint1_deg` 각도마다 joint1 만 돌려 멈추고 손목 카메라로 검출 (`/victim_detector/wrist/detect`).
-   같은 상자를 `min_hits` 번 보면 멈추고, 상자를 화면 가운데에 두고 한 번 더 찍음
+3. 돌리며 찾기 (`sweep`): joint1 을 `scan_joint1_deg` 의 한 끝에서 다른 끝까지 `sweep_speed_deg`(20도/s) 로 쉬지 않고 돌리며
+   lucoCV `box_detector_node` 의 YOLO 결과(`/box_detector_node/wrist/detections`, 깊이 없음)만 봄. victim box 가 `sweep_frames`(2) 장 연달아
+   보이면 팔을 멈추고 손목 카메라 깊이 검출(`/victim_detector/wrist/detect`)로 정확한 위치. 같은 상자를 `min_hits` 번 보면 끝,
+   깊이로 못 재면 15도 지나서 이어서 돌림. 찾으면 상자를 화면 가운데에 두고 한 번 더 찍음.
+   `sweep: false` 거나 `box_detector_node` 가 없으면 예전처럼 각도마다 멈춰 찍기
 4. 올린 경로를 거꾸로 내리고 `/arm_hardware` inactive (home 으로 접고 토크 끔). 취소/실패해도 팔은 접음
 5. 상자 **정면** 앞 `standoff`(0.7 m) 로 Nav2 + `fine_align`. 로봇 정면(카메라 쪽)이 상자를 봄
 6. 헤드 카메라로 다시 보고(`/victim_detector/head/detect`) 목표를 고쳐 `fine_align` (최대 `refine_tries` 번)
 7. 상자 쪽으로 `final_advance`(0.4 m) 다가감. 넘치지 않게 남은 거리의 80 %, 최대 20 cm 씩 끊어 가고 3 cm 안이면 멈춤. 상자 면에서 로봇 중심까지 `final_min_center_dist`(0.35 m) 보다 가까이는 안 감 (0.25 m 는 상자를 밀었고 0.45 m 는 너무 멀었음). 상자 중심선에서 옆으로 `final_lateral_tol`(1.5 cm) 넘게 벗어나 있으면 중심선 쪽으로 최대 25도 틀어서 가고, 끝에 다시 정면으로 돌림
 
-상태: `victim origin -> victim arm up -> victim scanning joint1 <각>도: .. -> victim found (x, y) -> victim approaching (x, y)
+상태: `victim origin <i>/<n> -> victim arm up -> victim scanning joint1 <각>도: .. -> victim found (x, y) -> victim approaching (x, y)
 -> (정렬) -> victim aligned (x, y) -> succeeded`, 못 찾으면 `failed: victim box 못 찾음 ..`.
 
 **정면 찾기** (`scripts/victim_geometry.py`): 세그 마스크 안 깊이 점을 map 으로 옮기고 바닥 위 점만 남긴 뒤, 위에서 본 XY 에서

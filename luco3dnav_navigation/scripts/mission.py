@@ -46,8 +46,10 @@
 
 10. VICTIM (params/victim_search.yaml, 2026-12-21): /mission/step/victim 으로만 (task planner 4단계 VICTIM_BOX 시작).
    /mission/start (3단계 NAV_3D: PRECHECK -> NAV_TO_ZONE) 에는 안 들어감 (2026-12-21, 목표 주행과 상자 찾기는 별개).
-   victim.origin 으로 이동
-   -> /arm_hardware active, arm_up_path 로 팔 들기 -> scan_joint1_deg 마다 손목 카메라 검출 (victim_detector)
+   victim.origins 의 둘러볼 곳들을 차례로 (못 찾으면 다음 곳): 이동
+   -> /arm_hardware active, arm_up_path 로 팔 들기 -> joint1 을 쉬지 않고 돌리며 YOLO 만(lucoCV box_detector_node)
+      보다가 victim box 가 보이면 멈추고 손목 카메라 깊이 검출 (victim_detector) 로 정확한 위치 (sweep, 2026-12-21).
+      sweep:=false 거나 box_detector_node 가 없으면 예전처럼 scan_joint1_deg 마다 멈춰 찍기
    -> 팔 내리고 inactive -> 상자 정면 앞 standoff 로 Nav2 + fine_align -> 헤드 카메라로 다시 보고 정렬.
    상태 victim origin -> victim arm up -> victim scanning .. -> victim found ..
      -> victim approaching .. -> victim aligned .. -> succeeded
@@ -123,7 +125,7 @@ def nav_choices(folder):
 
 # VICTIM 설정 기본값 (params/victim_search.yaml 이 덮어씀, 설명은 거기에)
 VICTIM_DEFAULTS = {
-    'origin': [0.0, 0.0, 0.0],
+    'origins': [0.0, 0.0, 0.0],         # x, y, yaw_deg 를 이어 붙인 목록 (둘러볼 곳 여러 개)
     'origin_near_radius': 0.8,
     'origin_near_timeout': 8.0,
     'arm_lifecycle': '/arm_hardware',
@@ -134,6 +136,12 @@ VICTIM_DEFAULTS = {
     'arm_speed': 0.4,
     'scan_joint1_deg': [-135.0, -90.0, -45.0, 0.0, 45.0, 90.0, 135.0],
     'scan_settle': 0.6,
+    'sweep': True,
+    'sweep_topic': '/box_detector_node/wrist/detections',
+    'sweep_speed_deg': 20.0,
+    'sweep_conf': 0.5,
+    'sweep_frames': 2,
+    'class_name': 'victim_box',
     'min_hits': 3,
     'max_range': 4.0,
     'center_on_found': True,
@@ -609,8 +617,9 @@ class Mission(Node):
     # ---- VICTIM: 원점 -> 팔 들고 둘러보기 -> victim box 정면 접근 ----
     def load_victim(self):
         g = lambda k: self.get_parameter(f'victim.{k}').value  # noqa: E731
-        o = list(g('origin'))           # x, y, yaw_deg (라이다 쪽, goals 와 같은 기준)
-        self.victim_origin = {'name': 'origin', 'x': float(o[0]), 'y': float(o[1]), 'yaw': math.radians(float(o[2]))}
+        o = [float(a) for a in g('origins')]    # x, y, yaw_deg 씩 (라이다 쪽, goals 와 같은 기준)
+        self.victim_origins = [{'name': f'origin{i // 3 + 1}', 'x': o[i], 'y': o[i + 1], 'yaw': math.radians(o[i + 2])}
+                               for i in range(0, len(o) - 2, 3)]
         self.origin_near_radius = float(g('origin_near_radius'))
         self.origin_near_timeout = float(g('origin_near_timeout'))
         self.arm_lifecycle = g('arm_lifecycle')
@@ -621,6 +630,12 @@ class Mission(Node):
         self.arm_speed = float(g('arm_speed'))
         self.scan_j1 = [math.radians(a) for a in g('scan_joint1_deg')]
         self.scan_settle = float(g('scan_settle'))
+        self.sweep = bool(g('sweep'))
+        self.sweep_topic = g('sweep_topic')
+        self.sweep_speed = math.radians(float(g('sweep_speed_deg')))
+        self.sweep_conf = float(g('sweep_conf'))
+        self.sweep_frames = int(g('sweep_frames'))
+        self.victim_class = g('class_name')
         self.victim_min_hits = int(g('min_hits'))
         self.victim_max_range = float(g('max_range'))
         self.victim_center = bool(g('center_on_found'))
@@ -637,9 +652,10 @@ class Mission(Node):
         self.victim_done_yaw = math.radians(float(g('refine_done_yaw_deg')))
 
     def victim_summary(self):
-        o = self.victim_origin
-        return (f"원점 ({o['x']:.2f}, {o['y']:.2f}, {math.degrees(o['yaw']):.0f}도), "
-                f'팔 경로 {len(self.arm_up_path) // max(1, len(self.arm_joints))}점, '
+        pts = ', '.join(f"({o['x']:.2f}, {o['y']:.2f}, {math.degrees(o['yaw']):.0f}도)" for o in self.victim_origins)
+        return (f"둘러볼 곳 {len(self.victim_origins)}개 {pts}, "
+                + (f'돌리며 찾기 {math.degrees(self.sweep_speed):.0f}도/s, ' if self.sweep else '멈춰 찍기, ')
+                + f'팔 경로 {len(self.arm_up_path) // max(1, len(self.arm_joints))}점, '
                 f'joint1 {[round(math.degrees(a)) for a in self.scan_j1]}, standoff {self.victim_standoff} m')
 
     def victim(self):
@@ -655,19 +671,28 @@ class Mission(Node):
         if len(self.arm_up_path) < n or len(self.arm_up_path) % n:
             return (f'victim.arm_up_path 미설정 (관절 {n}개씩 이어 붙인 자세 목록, 마지막 = 둘러보기 자세). '
                     'params/victim_search.yaml')
-        err = self.victim_go_origin()
-        if err:
-            return err
-        target, err = self.victim_scan()
-        if err:
-            return err
-        return self.victim_approach(target)
+        if not self.victim_origins:
+            return 'victim.origins 미설정 (x, y, yaw_deg 씩). params/victim_search.yaml'
+        # 둘러볼 곳마다: 가서 팔 들고 찾기. 못 찾으면 다음 곳 (2026-12-21 사용자: 1번에서 못 찾으면 2번)
+        missed = []
+        for i, o in enumerate(self.victim_origins, 1):
+            err = self.victim_go_origin(o, i)
+            if err:
+                return err
+            target, err = self.victim_scan()
+            if target is not None:
+                return self.victim_approach(target)
+            if self.cancelled or not err.startswith('victim box 못 찾음'):
+                return err
+            missed.append(f'{i}번 {err}')
+            if i < len(self.victim_origins):
+                self.get_logger().warn(f'{i}번 곳에서 {err} -> {i + 1}번 곳으로')
+        return ' / '.join(missed)
 
-    def victim_go_origin(self):
+    def victim_go_origin(self, o, idx=1):
         """둘러볼 곳으로. 장애물로 정확히 못 가도 origin_near_radius 안에서 origin_near_timeout 초 넘게 헤매거나
         Nav2 가 실패하면 그 자리에서 시작 (멈추고 None). 반경 밖에서 실패하면 재시도 뒤 실패 이유"""
         from tf2_ros import Buffer, TransformListener
-        o = self.victim_origin
         buf = Buffer()
         listener = TransformListener(buf, self, spin_thread=False)
         state = {'since': None, 'gave_up': False}
@@ -693,7 +718,8 @@ class Mission(Node):
             for k in range(self.retries + 1):
                 if self.cancelled:
                     return '취소됨'
-                self.status(f"victim origin ({o['x']:.2f}, {o['y']:.2f})" + (f' (재시도 {k})' if k else ''))
+                self.status(f"victim origin {idx}/{len(self.victim_origins)} ({o['x']:.2f}, {o['y']:.2f})"
+                            + (f' (재시도 {k})' if k else ''))
                 err = self.go(o, abort=near_too_long)
                 if self.cancelled:
                     return '취소됨'
@@ -808,6 +834,157 @@ class Mission(Node):
         zx, zy = 2 * (x * z + y * w), 2 * (y * z - x * w)    # 회전 행렬 셋째 열 (광축)
         return math.atan2(zy, zx) if math.hypot(zx, zy) > 0.1 else None
 
+    def scan_order(self, j1_now):
+        """둘러볼 joint1 각도들: 지금 joint1 에서 가까운 끝부터"""
+        order = sorted(self.scan_j1)
+        if abs(order[-1] - j1_now) < abs(order[0] - j1_now):
+            order.reverse()
+        return order
+
+    def add_dets(self, dets, r):
+        dets += [d for d in r['dets'] if d['range'] <= self.victim_max_range]
+        groups = vg.cluster(dets)
+        return groups[0] if groups else None
+
+    def victim_step_scan(self, scan, dets):
+        """예전 방식: scan_joint1_deg 각도마다 멈춰서 깊이 검출. (best, 마지막 검출 결과, 실패 이유)"""
+        order = self.scan_order(scan[0])
+        self.scan_desc = f'joint1 {len(order)}곳'
+        best = r = None
+        for j1 in order:
+            if self.cancelled:
+                return None, None, '취소됨'
+            err = self.arm_move([[j1] + scan[1:]])
+            if err:
+                return None, None, err
+            time.sleep(self.scan_settle)
+            r, err = self.detect(self.victim_far_cam)
+            if err:
+                return None, None, err
+            best = self.add_dets(dets, r)
+            self.status(f'victim scanning joint1 {math.degrees(j1):.0f}도: '
+                        + (f"후보 ({best['xy'][0]:.2f}, {best['xy'][1]:.2f}) {best['hits']}번" if best else '없음'))
+            if best and best['hits'] >= self.victim_min_hits:
+                break
+        return best, r, None
+
+    def victim_sweep(self, scan, dets):
+        """joint1 을 쉬지 않고 돌리며 YOLO 결과(box_detector_node, 깊이 없음)만 봄. victim box 가 sweep_frames 장
+        연달아 보이면 팔을 멈추고 깊이 검출(victim_detector)로 정확한 위치. min_hits 가 안 되면 이어서 돌림.
+        (best, 마지막 깊이 검출 결과, 실패 이유)"""
+        import json
+        order = self.scan_order(scan[0])
+        lo, hi = order[0], order[-1]
+        self.scan_desc = f'joint1 {math.degrees(lo):.0f} ~ {math.degrees(hi):.0f}도 돌리며'
+        cls = self.victim_class
+        seen = {'run': 0, 'since': 0.0, 'u': None, 'w': None}
+
+        def on_det(msg):
+            try:
+                d = json.loads(msg.data)
+            except ValueError:
+                return
+            if d.get('stamp', 0.0) < seen['since']:
+                return                      # 팔을 멈추기 전(돌던 중) 영상은 버림
+            hit = [x for x in d.get('dets', []) if x.get('score', 0.0) >= self.sweep_conf and (
+                x.get('class_name') == cls or str(x.get('class_name', '')).endswith('_' + cls))]
+            seen['run'] = seen['run'] + 1 if hit else 0
+            if hit:
+                seen['u'], seen['w'] = hit[0]['center'][0], d.get('width')
+        sub = self.create_subscription(String, self.sweep_topic, on_det, 5, callback_group=self.cb)
+        best = r = None
+        try:
+            # 시작 끝으로 (멈춘 채) + 한 번 깊이 검출: 시작 방향 확인 겸 깊이를 미리 켜 둠 (depth_switch 기다림)
+            err = self.arm_move([[lo] + scan[1:]])
+            if err:
+                return None, None, err
+            time.sleep(self.scan_settle)
+            r, err = self.detect(self.victim_far_cam)
+            if err:
+                return None, None, err
+            best = self.add_dets(dets, r)
+            if best and best['hits'] >= self.victim_min_hits:
+                return best, r, None
+            j1 = lo
+            while abs(hi - j1) > math.radians(2.0):
+                if self.cancelled:
+                    return None, None, '취소됨'
+                seen['run'], seen['since'] = 0, self.get_clock().now().nanoseconds * 1e-9
+                self.status(f'victim scanning joint1 {math.degrees(j1):.0f} -> {math.degrees(hi):.0f}도 돌리며 찾는 중')
+                stopped, err = self.arm_sweep([hi] + scan[1:], lambda: seen['run'] >= self.sweep_frames)
+                if err:
+                    return None, None, err
+                q = self.arm_state()
+                j1 = q[0] if q else (self.arm_now[0] if self.arm_now else hi)
+                if not stopped:
+                    break                   # 끝까지 돌았는데 안 보임
+                self.get_logger().info(f'joint1 {math.degrees(j1):.0f}도에서 victim box 보임 (YOLO) -> 멈추고 깊이 검출')
+                self.status(f'victim scanning joint1 {math.degrees(j1):.0f}도: 보임, 위치 재는 중')
+                time.sleep(self.scan_settle)
+                r, err = self.detect(self.victim_far_cam)
+                if err:
+                    return None, None, err
+                best = self.add_dets(dets, r)
+                self.status(f'victim scanning joint1 {math.degrees(j1):.0f}도: '
+                            + (f"후보 ({best['xy'][0]:.2f}, {best['xy'][1]:.2f}) {best['hits']}번" if best else '깊이로 못 잼'))
+                if best and best['hits'] >= self.victim_min_hits:
+                    return best, r, None
+                # 깊이로 못 잼 (멀거나 가장자리): 조금 지나서 이어서 돌림 (같은 상자에서 바로 다시 멈추지 않게)
+                nxt = j1 + math.copysign(math.radians(15.0), hi - lo)
+                if (hi - nxt) * (hi - lo) <= 0:
+                    break
+                err = self.arm_move([[nxt] + scan[1:]])
+                if err:
+                    return None, None, err
+                j1 = nxt
+            return best, r, None
+        finally:
+            self.destroy_subscription(sub)
+
+    def arm_sweep(self, q, stop):
+        """q 까지 sweep_speed 로 천천히 (한 궤적). stop() 이 참이 되면 궤적을 취소해 그 자리에 멈춤.
+        (멈췄는지, 실패 이유)"""
+        if not self.arm.wait_for_server(timeout_sec=5.0):
+            return False, f'{self.arm._action_name} 없음 (팔 컨트롤러 안 켜짐?)'
+        prev = self.arm_state() or self.arm_now
+        t = 0.5 + max(1.0, max(abs(a - b) for a, b in zip(q, prev)) / max(0.05, self.sweep_speed))
+        sec = int(t)
+        traj = JointTrajectory(joint_names=self.arm_joints)
+        traj.points.append(JointTrajectoryPoint(positions=list(q), velocities=[0.0] * len(q),
+                                                time_from_start=DurationMsg(sec=sec, nanosec=int((t - sec) * 1e9))))
+        f = self.arm.send_goal_async(FollowJointTrajectory.Goal(trajectory=traj))
+        if not self.wait(f, 10.0) or not f.result().accepted:
+            return False, '팔 궤적 거부됨'
+        self.goal_handle = f.result()
+        rf = self.goal_handle.get_result_async()
+        end = time.time() + t + 15.0
+        stopped = False
+        while not rf.done() and time.time() < end:
+            if self.cancelled:
+                break
+            if stop():
+                stopped = True
+                break
+            time.sleep(0.03)
+        if not rf.done():
+            # 취소 = 컨트롤러가 지금 자세를 잡고 멈춤
+            self.wait(self.goal_handle.cancel_goal_async(), 3.0)
+            self.wait(rf, 3.0)
+        self.goal_handle = None
+        if self.cancelled:
+            return False, '취소됨'
+        if not stopped:
+            if not rf.done():
+                return False, '팔 이동 시간 초과'
+            res = rf.result()
+            if res.status != GoalStatus.STATUS_SUCCEEDED or res.result.error_code != 0:
+                return False, f'팔 이동 실패 (상태 {res.status}, error_code {res.result.error_code})'
+            self.arm_now = list(q)
+        else:
+            time.sleep(0.3)
+            self.arm_now = self.arm_state() or self.arm_now
+        return stopped, None
+
     def victim_scan(self):
         """팔 들고 joint1 을 돌려가며 far_camera 로 촬영. (가장 많이 본 상자 묶음, 실패 이유)"""
         from tf2_ros import Buffer, TransformListener
@@ -821,31 +998,16 @@ class Mission(Node):
             if err:
                 return None, err
             scan = list(self.arm_now)
-            # 지금 joint1 에서 가까운 끝부터 차례로
-            order = sorted(self.scan_j1)
-            if abs(order[-1] - scan[0]) < abs(order[0] - scan[0]):
-                order.reverse()
-            best = None
-            for j1 in order:
-                if self.cancelled:
-                    return None, '취소됨'
-                q = [j1] + scan[1:]
-                err = self.arm_move([q])
-                if err:
-                    return None, err
-                time.sleep(self.scan_settle)
-                r, err = self.detect(self.victim_far_cam)
-                if err:
-                    return None, err
-                dets += [d for d in r['dets'] if d['range'] <= self.victim_max_range]
-                groups = vg.cluster(dets)
-                best = groups[0] if groups else None
-                self.status(f'victim scanning joint1 {math.degrees(j1):.0f}도: '
-                            + (f"후보 ({best['xy'][0]:.2f}, {best['xy'][1]:.2f}) {best['hits']}번" if best else '없음'))
-                if best and best['hits'] >= self.victim_min_hits:
-                    break
+            if self.sweep and self.count_publishers(self.sweep_topic) > 0:
+                best, r, err = self.victim_sweep(scan, dets)
+            else:
+                if self.sweep:
+                    self.get_logger().warn(f'{self.sweep_topic} 없음 (lucoCV box_detector_node 안 뜸?) -> 멈춰 찍기로')
+                best, r, err = self.victim_step_scan(scan, dets)
+            if err:
+                return None, err
             if not best or best['hits'] < self.victim_min_hits:
-                return None, f'victim box 못 찾음 (joint1 {len(order)}곳)' + (
+                return None, f'victim box 못 찾음 ({self.scan_desc})' + (
                     f", 가장 많이 본 곳 {best['hits']}번" if best else '')
             if self.victim_center:
                 # 상자를 화면 가운데에 두고 한 번 더 (가장자리에서 본 것보다 위치·면이 정확)
