@@ -6,6 +6,7 @@
 |---|---|
 | `launch/navigation.launch.py` | 위치 추정 + map_server(경로 계획용 2D 지도) + Nav2 + RViz |
 | `launch/mission.launch.py` | 미션: 켜면 위치추정 끝나길 기다렸다가 `params/mission_goals.yaml` 목표로 차례로 이동 (`scripts/mission.py`) |
+| `params/victim_search.yaml` | 미션 VICTIM 단계 (목표 뒤 원점 -> 팔로 둘러보며 victim box 찾기 -> 정면 접근) + `scripts/victim_detector.py` 설정 |
 | `params/nav2.yaml` | Nav2 공통 설정: costmap STVL(장애물 = `/fastlio2/body_cloud_nav`, 시간 지나면 사라짐), collision_monitor, 도착 접근용 Graceful 컨트롤러 |
 | `params/controllers/<이름>.yaml` | 주행 컨트롤러 (`controller:=`): `mppi`(기본, RotationShim + MPPI 10 Hz), `rpp`(Regulated Pure Pursuit 20 Hz) |
 | `params/planners/<이름>.yaml` | 전역 경로 플래너 (`planner:=`): `lattice`(기본, Smac State Lattice 차동 구동), `smac2d`(Smac 2D) |
@@ -92,6 +93,67 @@ ros2 topic pub --once /mission/goto geometry_msgs/msg/PoseStamped \
 - 위치추정 성공 판정 = `/localizer/relocalize_check` valid. Nav2 가 TF 전에 기동해 "Aborting bringup" 으로 멈춰 있으면
   `nav_restart_after`(10 s) 뒤 lifecycle_manager 에 RESET -> STARTUP 을 다시 요청한다.
 - 목표마다 `goal_retries`(2) 번 재시도, 그래도 실패하면 `failed:` 로 끝. 마지막 상태는 노드가 살아 있는 동안 계속 유지(transient local).
+
+## VICTIM 단계 (victim box 찾아 정면 접근, 2026-12-21)
+
+`params/victim_search.yaml` 의 `victim.enable: true` 면 미션 단계가 `PRECHECK -> NAV_TO_ZONE -> VICTIM` 이 된다
+(`/mission/start` 한 번에 끝까지, 따로: `ros2 service call /mission/step/victim std_srvs/srv/Trigger`).
+
+1. 원점 `victim.origin` (기본 map (0, 0)) 으로 Nav2
+2. `/arm_hardware` 를 active 로 (unconfigured 면 configure 부터) -> `arm_up_path` 대로 팔을 들어 둘러보기 자세
+3. `scan_joint1_deg` 각도마다 joint1 만 돌려 멈추고 손목 카메라로 검출 (`/victim_detector/wrist/detect`).
+   같은 상자를 `min_hits` 번 보면 멈추고, 상자를 화면 가운데에 두고 한 번 더 찍음
+4. 올린 경로를 거꾸로 내리고 `/arm_hardware` inactive (home 으로 접고 토크 끔). 취소/실패해도 팔은 접음
+5. 상자 **정면** 앞 `standoff`(0.7 m) 로 Nav2 + `fine_align`. 로봇 정면(카메라 쪽)이 상자를 봄
+6. 헤드 카메라로 다시 보고(`/victim_detector/head/detect`) 목표를 고쳐 `fine_align` (최대 `refine_tries` 번)
+
+상태: `victim origin -> victim arm up -> victim scanning joint1 <각>도: .. -> victim found (x, y) -> victim approaching (x, y)
+-> (정렬) -> victim aligned (x, y) -> succeeded`, 못 찾으면 `failed: victim box 못 찾음 ..`.
+
+**정면 찾기** (`scripts/victim_geometry.py`): 세그 마스크 안 깊이 점을 map 으로 옮기고 바닥 위 점만 남긴 뒤, 위에서 본 XY 에서
+직선 RANSAC 으로 옆면들을 찾는다. 그중 카메라에 가장 가까운 면(= 열린 상자 안쪽 벽이 아닌 바깥 면)을 정면으로,
+바깥 법선 앞 `standoff` 가 목표. 여러 프레임에서는 가장 많이 지지받는 면 방향을 씀 (모서리에서 보면 프레임마다 다른 면이 잡힘).
+
+**처음 쓰기 전에 할 것**
+
+- `arm_up_path` 를 실측해서 넣기 (기본 `[0.0]` = 미설정, VICTIM 이 실패함). 관절 4개씩 이어 붙인 자세들, 마지막이 둘러보기 자세.
+  **관절 직선 보간만 하고 충돌 검사가 없으니** home 에서 몸체/카메라 마스트를 피하는 중간 자세를 넣을 것.
+  `scan_joint1_deg` 도 팔이 마스트·라이다에 안 닿는 범위로 줄일 것. 팔을 그 자세로 두고 `ros2 topic echo /joint_states --once`.
+- 카메라 깊이 켜기: `ros2 launch luco3dnav_bringup cameras.launch.py depth:=true` (컬러에 정렬된 깊이, 640x480 15 Hz)
+- 검출 노드는 `mission.launch.py` 가 같이 띄움 (`victim_detector:=false` 로 끔). openvino 가 `~/venvs/vision` 에 있으면 그 python 으로.
+  모델: `~/luco_ws/model/box_openvino_model` (lucoCV, `victim_box` 클래스)
+- 손목 카메라 `camera_offset` 과 URDF `wrist_camera_joint` 는 실측 전 값. 위치가 몇 cm 틀리면 정면 정렬도 그만큼 틀림
+- 팔 전원 `/arm_hardware` 는 원래 task planner 가 단계마다 맞추는데(NAV_3D = inactive), VICTIM 은 미션 노드가 직접 켜고 끔.
+  planner 의 NAV_3D 다음 VICTIM_BOX 단계와 겹치지 않게 순서 확인
+
+### 로봇에서 VICTIM 만 반복 시험 (bringup 켠 채로)
+
+```bash
+victim_luco            # 개발 PC (~/.bashrc alias = luco_net + victim_test.py). 원점 -> 둘러보기 -> 정면 접근·정렬 한 번
+victim_luco -n 5       # 5 번 연달아 (매번 원점부터), 끝에 성공 수 / 시간 요약
+victim_luco --no-load  # 설정은 안 넣고 미션 노드 값 그대로
+# 로봇 PC 에서 직접 하려면 로봇 ~/.bashrc 에:
+#   alias victim_luco='source ~/luco_ws/src/luco3dnav/luco3dnav_bringup/scripts/luco_net.sh && ros2 run luco3dnav_navigation victim_test.py'
+```
+
+- 실행한 PC 의 **소스 `params/victim_search.yaml`** 의 `victim.*` 값을 로봇 미션 노드에 넣고 시작한다. 미션 노드는 VICTIM 을
+  시작할 때마다 설정을 다시 읽으므로 **yaml 고치고 다시 `victim_luco`** 하면 바로 반영 (빌드, bringup 재시작 필요 없음).
+  `victim_detector:` 설정(카메라 토픽 등)은 검출 노드가 켜질 때만 읽음 (로봇 쪽 yaml).
+- 시작 전에 확인: `/mission/step/victim`(로봇 미션 노드가 이 빌드인지), `/victim_detector`, 카메라 깊이 토픽. 없으면 이유와 할 일을 출력하고 멈춤.
+  깊이 확인 건너뛰기 `--no-check`, 검출 노드를 여기서 띄우기 `--start-detector` (로봇 PC 에서만)
+- `victim.enable: false` 여도 `/mission/step/victim` 은 있음 (`/mission/start` 순서에만 안 들어감)
+- Ctrl+C: `/mission/cancel` -> 팔을 내려 접고 `failed: 취소됨` 으로 끝남. 잠시 뒤 한 번 더 누르면 기다리지 않고 나감
+- 처음 한 번은 로봇에서 `colcon build` 뒤 `bringup_luco` 를 다시 켜야 함 (새 미션 노드 + victim_detector)
+
+### RViz 디버깅 (`rviz_luco`, Victim 묶음)
+
+| 표시 | 토픽 | 내용 |
+|---|---|---|
+| Victim Detections | `/victim_detector/markers` | 마지막 검출 호출의 상자 위치(분홍 구) + 본 면의 바깥 법선(초록 화살표) |
+| Victim Target | `/mission/victim_markers` | 고른 상자 면(노랑 구, 글자 = 본 횟수 / far / near n), 정면 법선, 접근 목표(파랑 화살표 = 로봇 정면이 볼 방향) |
+| Victim Camera | `/victim_detector/debug/compressed` | 마지막 검출 영상: victim 마스크(초록 = 위치 계산됨, 주황 = 깊이/점 부족), 다른 클래스(회색), 점수·점 수·면 폭·법선 각 |
+
+검출 영상은 검출을 부를 때만(둘러보는 각도마다, 앞에서 다시 볼 때) 나간다. JPEG 이라 WiFi 로도 가볍다.
 
 ## 정면과 주행 방향
 

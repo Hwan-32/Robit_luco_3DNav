@@ -44,6 +44,12 @@
    주행 중에 바꾸면 다음 출발부터. 현재 값은 /mission/nav_config (String, 마지막 값 유지) "controller=rpp planner=smac2d".
    Nav2 를 따로 띄운 경우(stack_cmd 없음 / 이미 떠 있던 Nav2)는 적용 안 됨 (경고).
 
+10. VICTIM (victim.enable, params/victim_search.yaml, 2026-12-21): NAV_TO_ZONE 뒤 victim.origin 으로 이동
+   -> /arm_hardware active, arm_up_path 로 팔 들기 -> scan_joint1_deg 마다 손목 카메라 검출 (victim_detector)
+   -> 팔 내리고 inactive -> 상자 정면 앞 standoff 로 Nav2 + fine_align -> 헤드 카메라로 다시 보고 정렬.
+   /mission/step/victim 으로 따로. 상태 victim origin -> victim arm up -> victim scanning .. -> victim found ..
+     -> victim approaching .. -> victim aligned .. -> succeeded
+
 goals_file 형식 (map 좌표, 기준 지도가 바뀌면 다시 잡아야 함):
   goals:
     - {name: door, x: 1.0, y: 2.0, yaw_deg: 90}
@@ -54,6 +60,7 @@ import math
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -61,7 +68,11 @@ import rclpy
 import yaml
 from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_share_directory
-from geometry_msgs.msg import PoseStamped, TwistStamped
+from geometry_msgs.msg import Point, PoseStamped, TwistStamped
+from builtin_interfaces.msg import Duration as DurationMsg
+from control_msgs.action import FollowJointTrajectory
+from lifecycle_msgs.msg import State, Transition
+from lifecycle_msgs.srv import ChangeState, GetState
 from nav2_msgs.action import FollowPath, NavigateToPose
 from nav2_msgs.srv import ManageLifecycleNodes
 from nav_msgs.msg import Path
@@ -70,8 +81,14 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+from visualization_msgs.msg import Marker, MarkerArray
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import victim_geometry as vg  # noqa: E402
 
 
 def load_goals(path):
@@ -100,6 +117,32 @@ def nav_choices(folder):
     """luco3dnav_navigation params/<folder>/*.yaml 이름들 (controllers / planners)"""
     d = os.path.join(get_package_share_directory('luco3dnav_navigation'), 'params', folder)
     return sorted(f[:-5] for f in os.listdir(d) if f.endswith('.yaml'))
+
+
+# VICTIM 설정 기본값 (params/victim_search.yaml 이 덮어씀, 설명은 거기에)
+VICTIM_DEFAULTS = {
+    'enable': False,
+    'origin': [0.0, 0.0, 0.0],
+    'arm_lifecycle': '/arm_hardware',
+    'arm_action': '/arm_controller/follow_joint_trajectory',
+    'arm_joints': ['arm_joint1', 'arm_joint2', 'arm_joint3', 'arm_joint4'],
+    'arm_up_path': [0.0],               # [0.0] = 미설정 (빈 목록은 파라미터 타입을 못 정함)
+    'arm_home_pose': [0.0],
+    'arm_speed': 0.4,
+    'scan_joint1_deg': [-135.0, -90.0, -45.0, 0.0, 45.0, 90.0, 135.0],
+    'scan_settle': 0.6,
+    'min_hits': 3,
+    'max_range': 4.0,
+    'center_on_found': True,
+    'standoff': 0.7,
+    'detector': '/victim_detector',
+    'far_camera': 'wrist',
+    'near_camera': 'head',
+    'refine_tries': 2,
+    'refine_radius': 0.8,
+    'refine_done_xy': 0.04,
+    'refine_done_yaw_deg': 3.0,
+}
 
 
 def wrap(a):
@@ -156,6 +199,12 @@ class Mission(Node):
         self.stack_config = None        # 지금 떠 있는 (이 노드가 띄운) 스택의 nav_config
         self.align_pub = self.create_publisher(
             TwistStamped, dp('align_cmd_topic', '/cmd_vel_smoothed').value, 10)
+        # VICTIM: 목표 다 돈 뒤 원점 -> 팔 들고 둘러보며 victim box 찾기 -> 정면 접근 (params/victim_search.yaml)
+        # VICTIM 을 시작할 때마다 다시 읽음 -> 로봇에서 ros2 param set / victim_test --yaml 로 고쳐 가며 시험 (노드 재시작 없이)
+        for k, d in VICTIM_DEFAULTS.items():
+            dp(f'victim.{k}', d)
+        self.victim_enable = self.get_parameter('victim.enable').value
+        self.load_victim()
 
         cb = ReentrantCallbackGroup()
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -165,6 +214,9 @@ class Mission(Node):
             self.create_subscription(String, f'/mission/{k}', lambda m, k=k: self.on_config(k, m.data), 1,
                                      callback_group=cb)
         self.steps = {'PRECHECK': self.precheck, 'NAV_TO_ZONE': self.nav_to_zone}    # 실행 순서대로
+        if self.victim_enable:          # /mission/start 순서에 넣음. /mission/step/victim 은 enable 과 상관없이 있음
+            self.steps['VICTIM'] = self.victim
+        self.step_funcs = dict(self.steps, VICTIM=self.victim)
         self.request = None             # 실행할(실행 중인) 단계 이름 목록
         self.lock = threading.Lock()
         self.cancelled = False
@@ -174,7 +226,7 @@ class Mission(Node):
         self.goto_seq = 0               # 새 목표가 올 때마다 +1 (이동 중 목표 바꾸기)
         if self.wait_start:
             self.add_start('/mission/start', list(self.steps), cb)
-            for name in self.steps:
+            for name in self.step_funcs:
                 self.add_start(f'/mission/step/{name.lower()}', [name], cb)
             self.add_start('/mission/goto/start', ['GOTO'], cb)
             self.create_subscription(PoseStamped, '/mission/goto', self.on_goto, 1, callback_group=cb)
@@ -189,6 +241,14 @@ class Mission(Node):
         self.nav_active = self.create_client(Trigger, '/lifecycle_manager_navigation/is_active', callback_group=cb)
         self.nav_manage = self.create_client(ManageLifecycleNodes, '/lifecycle_manager_navigation/manage_nodes',
                                              callback_group=cb)
+        self.cb = cb
+        self.joints = {}                # /joint_states 마지막 값 (팔 궤적 첫 구간 시간 계산용)
+        self.create_subscription(JointState, '/joint_states', self.on_joints, 10, callback_group=cb)
+        self.arm = None                 # FollowJointTrajectory (arm_action 이 바뀌면 다시 만듦)
+        # RViz 디버깅: 고른 상자, 정면 법선, 접근 목표 (rviz/navigation.rviz)
+        self.victim_marker_pub = self.create_publisher(MarkerArray, '/mission/victim_markers', latched)
+        self.get_logger().info(f"VICTIM {'켬' if self.victim_enable else '끔 (/mission/step/victim 으로만)'}: "
+                               + self.victim_summary())
         names = ', '.join(f"{g['name']}({g['x']:.2f}, {g['y']:.2f}, {math.degrees(g['yaw']):.0f}도)"
                           for g in self.goals)
         self.get_logger().info(f'목표 {len(self.goals)}개 ({self.goals_file}): {names}')
@@ -543,6 +603,317 @@ class Mission(Node):
                 return f"{g['name']} 도착 실패 ({err})"
         return None
 
+    # ---- VICTIM: 원점 -> 팔 들고 둘러보기 -> victim box 정면 접근 ----
+    def load_victim(self):
+        g = lambda k: self.get_parameter(f'victim.{k}').value  # noqa: E731
+        o = list(g('origin'))           # x, y, yaw_deg (라이다 쪽, goals 와 같은 기준)
+        self.victim_origin = {'name': 'origin', 'x': float(o[0]), 'y': float(o[1]), 'yaw': math.radians(float(o[2]))}
+        self.arm_lifecycle = g('arm_lifecycle')
+        self.arm_action = g('arm_action')
+        self.arm_joints = list(g('arm_joints'))
+        self.arm_up_path = [float(a) for a in g('arm_up_path')]
+        self.arm_home = [float(a) for a in g('arm_home_pose')]
+        self.arm_speed = float(g('arm_speed'))
+        self.scan_j1 = [math.radians(a) for a in g('scan_joint1_deg')]
+        self.scan_settle = float(g('scan_settle'))
+        self.victim_min_hits = int(g('min_hits'))
+        self.victim_max_range = float(g('max_range'))
+        self.victim_center = bool(g('center_on_found'))
+        self.victim_standoff = float(g('standoff'))
+        self.victim_detector = g('detector')
+        self.victim_far_cam = g('far_camera')
+        self.victim_near_cam = g('near_camera')
+        self.victim_refine = int(g('refine_tries'))
+        self.victim_refine_radius = float(g('refine_radius'))
+        self.victim_done_xy = float(g('refine_done_xy'))
+        self.victim_done_yaw = math.radians(float(g('refine_done_yaw_deg')))
+
+    def victim_summary(self):
+        o = self.victim_origin
+        return (f"원점 ({o['x']:.2f}, {o['y']:.2f}, {math.degrees(o['yaw']):.0f}도), "
+                f'팔 경로 {len(self.arm_up_path) // max(1, len(self.arm_joints))}점, '
+                f'joint1 {[round(math.degrees(a)) for a in self.scan_j1]}, standoff {self.victim_standoff} m')
+
+    def victim(self):
+        self.load_victim()
+        self.get_logger().info('VICTIM 설정: ' + self.victim_summary())
+        if self.arm is None or self.arm._action_name != self.arm_action:
+            self.arm = ActionClient(self, FollowJointTrajectory, self.arm_action, callback_group=self.cb)
+        self.publish_victim(None, None)
+        err = self.ready_error()
+        if err:
+            return err
+        n = len(self.arm_joints)
+        if len(self.arm_up_path) < n or len(self.arm_up_path) % n:
+            return (f'victim.arm_up_path 미설정 (관절 {n}개씩 이어 붙인 자세 목록, 마지막 = 둘러보기 자세). '
+                    'params/victim_search.yaml')
+        o = self.victim_origin
+        self.status(f"victim origin ({o['x']:.2f}, {o['y']:.2f})")
+        err = self.go(o)
+        if err:
+            return f'원점 이동 실패 ({err})'
+        target, err = self.victim_scan()
+        if err:
+            return err
+        return self.victim_approach(target)
+
+    def arm_power(self, on):
+        """arm_hardware lifecycle: on = active (unconfigured 면 configure 부터), off = inactive (팔을 home 으로 접고 토크 끔)"""
+        if not self.arm_lifecycle:
+            return None
+        get = self.create_client(GetState, f'{self.arm_lifecycle}/get_state', callback_group=self.cb)
+        chg = self.create_client(ChangeState, f'{self.arm_lifecycle}/change_state', callback_group=self.cb)
+        try:
+            if not get.wait_for_service(timeout_sec=5.0):
+                return f'{self.arm_lifecycle} 없음 (luco_arm_grasp arm_hardware 안 뜸?)'
+            for _ in range(3):
+                f = get.call_async(GetState.Request())
+                if not self.wait(f, 5.0):
+                    return f'{self.arm_lifecycle} 상태 못 읽음'
+                st = f.result().current_state.id
+                if on and st == State.PRIMARY_STATE_ACTIVE or not on and st != State.PRIMARY_STATE_ACTIVE:
+                    return None
+                tr = (Transition.TRANSITION_CONFIGURE if st == State.PRIMARY_STATE_UNCONFIGURED
+                      else Transition.TRANSITION_ACTIVATE) if on else Transition.TRANSITION_DEACTIVATE
+                self.get_logger().info(f'{self.arm_lifecycle}: 상태 {st} -> 전환 {tr}')
+                f = chg.call_async(ChangeState.Request(transition=Transition(id=tr)))
+                if not self.wait(f, 70.0) or not f.result().success:
+                    return f'{self.arm_lifecycle} 전환 {tr} 실패 (그리퍼가 닫혀 있으면 끄기를 거절함)'
+            return f'{self.arm_lifecycle} 를 {"active" if on else "inactive"} 로 못 맞춤'
+        finally:
+            self.destroy_client(get)
+            self.destroy_client(chg)
+
+    def on_joints(self, msg):
+        self.joints.update(zip(msg.name, msg.position))
+
+    def arm_state(self):
+        q = [self.joints.get(j) for j in self.arm_joints]
+        return None if any(a is None for a in q) else q
+
+    def arm_move(self, poses):
+        """관절 자세들을 차례로 (FollowJointTrajectory 한 번). 각 구간 시간 = 가장 많이 도는 관절 / arm_speed"""
+        if not self.arm.wait_for_server(timeout_sec=5.0):
+            return f'{self.arm._action_name} 없음 (팔 컨트롤러 안 켜짐?)'
+        traj = JointTrajectory(joint_names=self.arm_joints)
+        t, prev = 0.5, self.arm_state() or self.arm_now
+        for q in poses:
+            step = max(abs(a - b) for a, b in zip(q, prev)) if prev else math.pi / 2
+            t += max(1.0, step / self.arm_speed)
+            sec = int(t)
+            traj.points.append(JointTrajectoryPoint(positions=list(q), velocities=[0.0] * len(q),
+                                                    time_from_start=DurationMsg(sec=sec, nanosec=int((t - sec) * 1e9))))
+            prev = q
+        f = self.arm.send_goal_async(FollowJointTrajectory.Goal(trajectory=traj))
+        if not self.wait(f, 10.0) or not f.result().accepted:
+            return '팔 궤적 거부됨'
+        self.goal_handle = f.result()
+        rf = self.goal_handle.get_result_async()
+        ok = self.wait(rf, t + 15.0)
+        self.goal_handle = None
+        if self.cancelled:
+            return '취소됨'
+        if not ok:
+            return '팔 이동 시간 초과'
+        r = rf.result()
+        if r.status != GoalStatus.STATUS_SUCCEEDED or r.result.error_code != 0:
+            return f'팔 이동 실패 (상태 {r.status}, error_code {r.result.error_code} {r.result.error_string})'
+        self.arm_now = list(poses[-1])
+        return None
+
+    def arm_path(self):
+        n = len(self.arm_joints)
+        return [self.arm_up_path[i:i + n] for i in range(0, len(self.arm_up_path), n)]
+
+    def detect(self, cam):
+        """victim_detector 한 번 -> (결과 dict, 실패 이유)"""
+        import json
+        c = self.create_client(Trigger, f'{self.victim_detector}/{cam}/detect', callback_group=self.cb)
+        try:
+            if not c.wait_for_service(timeout_sec=5.0):
+                return None, f'{self.victim_detector} 없음 (victim_detector 안 뜸?)'
+            f = c.call_async(Trigger.Request())
+            if not self.wait(f, 20.0):
+                return None, '검출 응답 없음'
+            if not f.result().success:
+                return None, f'검출 실패: {f.result().message}'
+            return json.loads(f.result().message), None
+        finally:
+            self.destroy_client(c)
+
+    def camera_yaw(self, buf, cam):
+        """map 에서 카메라 광축(optical z) 의 수평 방향. 못 읽으면 None"""
+        try:
+            t = buf.lookup_transform(self.frame, f'{cam}_camera_optical_frame', rclpy.time.Time())
+        except Exception:
+            return None
+        q = t.transform.rotation
+        x, y, z, w = q.x, q.y, q.z, q.w
+        zx, zy = 2 * (x * z + y * w), 2 * (y * z - x * w)    # 회전 행렬 셋째 열 (광축)
+        return math.atan2(zy, zx) if math.hypot(zx, zy) > 0.1 else None
+
+    def victim_scan(self):
+        """팔 들고 joint1 을 돌려가며 far_camera 로 촬영. (가장 많이 본 상자 묶음, 실패 이유)"""
+        from tf2_ros import Buffer, TransformListener
+        buf = Buffer()
+        listener = TransformListener(buf, self, spin_thread=False)
+        self.arm_now = None
+        dets, err = [], None
+        try:
+            self.status('victim arm up')
+            err = self.arm_power(True) or self.arm_move(self.arm_path())
+            if err:
+                return None, err
+            scan = list(self.arm_now)
+            # 지금 joint1 에서 가까운 끝부터 차례로
+            order = sorted(self.scan_j1)
+            if abs(order[-1] - scan[0]) < abs(order[0] - scan[0]):
+                order.reverse()
+            best = None
+            for j1 in order:
+                if self.cancelled:
+                    return None, '취소됨'
+                q = [j1] + scan[1:]
+                err = self.arm_move([q])
+                if err:
+                    return None, err
+                time.sleep(self.scan_settle)
+                r, err = self.detect(self.victim_far_cam)
+                if err:
+                    return None, err
+                dets += [d for d in r['dets'] if d['range'] <= self.victim_max_range]
+                groups = vg.cluster(dets)
+                best = groups[0] if groups else None
+                self.status(f'victim scanning joint1 {math.degrees(j1):.0f}도: '
+                            + (f"후보 ({best['xy'][0]:.2f}, {best['xy'][1]:.2f}) {best['hits']}번" if best else '없음'))
+                if best and best['hits'] >= self.victim_min_hits:
+                    break
+            if not best or best['hits'] < self.victim_min_hits:
+                return None, f'victim box 못 찾음 (joint1 {len(order)}곳)' + (
+                    f", 가장 많이 본 곳 {best['hits']}번" if best else '')
+            if self.victim_center:
+                # 상자를 화면 가운데에 두고 한 번 더 (가장자리에서 본 것보다 위치·면이 정확)
+                yaw = self.camera_yaw(buf, self.victim_far_cam)
+                if yaw is not None and r.get('cam_xy'):
+                    cx, cy = r['cam_xy']
+                    e = wrap(math.atan2(best['xy'][1] - cy, best['xy'][0] - cx) - yaw)
+                    j1 = max(-3.0, min(3.0, self.arm_now[0] + e))
+                    if self.arm_move([[j1] + scan[1:]]) is None:
+                        time.sleep(self.scan_settle)
+                        r, err = self.detect(self.victim_far_cam)
+                        if not err:
+                            dets += [d for d in r['dets'] if d['range'] <= self.victim_max_range]
+                            best = vg.cluster(dets)[0]
+            self.status(f"victim found ({best['xy'][0]:.2f}, {best['xy'][1]:.2f}) {best['hits']}번")
+            self.publish_victim(best['face_c'] if best['face_c'] is not None else best['xy'], best['normal'],
+                                ns_text=f"victim {best['hits']}")
+            return best, None
+        finally:
+            listener.unregister()
+            # 팔 내리기: 올린 경로를 거꾸로 (joint1 은 둘러보기 자세 값으로) -> lifecycle 끄기 (home 으로 접음)
+            if self.arm_now is not None:
+                path = self.arm_path()
+                back = [path[-1]] + path[-2::-1]
+                if self.arm_home and len(self.arm_home) == len(self.arm_joints) and not self.arm_lifecycle:
+                    back.append(self.arm_home)
+                saved, self.cancelled = self.cancelled, False      # 취소돼도 팔은 접음
+                e = self.arm_move(back)
+                self.cancelled = saved
+                if e:
+                    self.get_logger().warn(f'팔 내리기: {e}')
+            e = self.arm_power(False)
+            if e:
+                self.get_logger().warn(f'팔 끄기: {e}')
+
+    def publish_victim(self, anchor, normal, goal=None, ns_text=''):
+        """RViz: 고른 상자 면(노랑 구), 정면 법선(초록 화살표), 접근 목표(파랑 화살표 = 로봇 정면 방향). None 이면 지움"""
+        arr = MarkerArray()
+        m = Marker(action=Marker.DELETEALL)
+        arr.markers.append(m)
+        now = self.get_clock().now().to_msg()
+
+        def mk(i, kind, rgb):
+            k = Marker(type=kind, id=i, ns='victim_target')
+            k.header.frame_id, k.header.stamp = self.frame, now
+            k.color.r, k.color.g, k.color.b, k.color.a = (*rgb, 0.9)
+            k.pose.orientation.w = 1.0
+            return k
+        if anchor is not None:
+            a = mk(0, Marker.SPHERE, (1.0, 0.9, 0.0))
+            a.pose.position.x, a.pose.position.y, a.pose.position.z = float(anchor[0]), float(anchor[1]), 0.2
+            a.scale.x = a.scale.y = a.scale.z = 0.12
+            arr.markers.append(a)
+            if normal is not None:
+                n = mk(1, Marker.ARROW, (0.1, 1.0, 0.1))
+                n.points = [Point(x=float(anchor[0]), y=float(anchor[1]), z=0.2),
+                            Point(x=float(anchor[0] + 0.5 * normal[0]), y=float(anchor[1] + 0.5 * normal[1]), z=0.2)]
+                n.scale.x, n.scale.y, n.scale.z = 0.03, 0.07, 0.1
+                arr.markers.append(n)
+        if goal is not None:
+            front = goal['yaw'] + math.pi          # 로봇 정면(카메라 쪽)
+            g = mk(2, Marker.ARROW, (0.2, 0.4, 1.0))
+            g.points = [Point(x=goal['x'], y=goal['y'], z=0.05),
+                        Point(x=goal['x'] + 0.4 * math.cos(front), y=goal['y'] + 0.4 * math.sin(front), z=0.05)]
+            g.scale.x, g.scale.y, g.scale.z = 0.05, 0.1, 0.12
+            arr.markers.append(g)
+        if ns_text and anchor is not None:
+            t = mk(3, Marker.TEXT_VIEW_FACING, (1.0, 1.0, 1.0))
+            t.pose.position.x, t.pose.position.y, t.pose.position.z = float(anchor[0]), float(anchor[1]), 0.55
+            t.scale.z, t.text = 0.12, ns_text
+            arr.markers.append(t)
+        self.victim_marker_pub.publish(arr)
+
+    def victim_goal(self, anchor, normal):
+        x, y, front = vg.approach_goal(anchor, normal, self.victim_standoff)
+        return {'name': 'victim', 'x': x, 'y': y, 'yaw': wrap(front + math.pi), 'precise': True}   # Nav2 = 라이다 쪽
+
+    def victim_approach(self, target):
+        from tf2_ros import Buffer, TransformListener
+        buf = Buffer()
+        listener = TransformListener(buf, self, spin_thread=False)
+        try:
+            anchor = target['face_c'] if target['face_c'] is not None else target['xy']
+            normal = target['normal']
+            if normal is None:      # 면을 못 봤으면 지금 로봇 쪽에서 들어감
+                pose = self.robot_pose(buf)
+                if pose is None:
+                    return f'TF {self.frame}->{self.base_frame} 없음'
+                normal = (pose[0] - anchor[0], pose[1] - anchor[1])
+            g = self.victim_goal(anchor, normal)
+            self.publish_victim(anchor, normal, g, 'far')
+            self.status(f"victim approaching ({g['x']:.2f}, {g['y']:.2f})")
+            err = self.go(g)
+            if err:
+                return f'victim box 앞 이동 실패 ({err})'
+            if self.fine_align(g):
+                return '취소됨'
+            # 가까이서 near_camera 로 다시 보고 정면 맞추기
+            for k in range(self.victim_refine):
+                r, err = self.detect(self.victim_near_cam)
+                if err:
+                    self.get_logger().warn(f'가까이서 다시 보기 실패 ({err}) -> 먼 추정으로 끝')
+                    break
+                near = [d for d in r['dets'] if math.dist(d['xy'], anchor) < self.victim_refine_radius]
+                groups = vg.cluster(near)
+                if not groups or groups[0]['normal'] is None:
+                    self.get_logger().warn(f'{self.victim_near_cam} 카메라에 상자 면이 안 보임 -> 먼 추정으로 끝')
+                    break
+                anchor, normal = groups[0]['face_c'], groups[0]['normal']
+                g2 = self.victim_goal(anchor, normal)
+                dxy = math.hypot(g2['x'] - g['x'], g2['y'] - g['y'])
+                dyaw = abs(wrap(g2['yaw'] - g['yaw']))
+                self.get_logger().info(f'다시 본 정면: 목표 {dxy * 100:.0f} cm, {math.degrees(dyaw):.1f}도 바뀜')
+                g = g2
+                self.publish_victim(anchor, normal, g, f'near {k + 1}')
+                if self.fine_align(g):
+                    return '취소됨'
+                if dxy < self.victim_done_xy and dyaw < self.victim_done_yaw:
+                    break
+            self.status(f"victim aligned ({anchor[0]:.2f}, {anchor[1]:.2f})")
+            return None
+        finally:
+            listener.unregister()
+
     def goto_loop(self):
         """GOTO: 목표를 기다렸다가 이동. 이동 중 새 목표가 오면 바꿈. 성공하면 None"""
         end = time.time() + self.stack_idle_stop
@@ -734,7 +1105,7 @@ class Mission(Node):
         self.stack_idle_since = None
         err = None
         for name in run:
-            err = '취소됨' if self.cancelled else self.steps[name]()
+            err = '취소됨' if self.cancelled else self.step_funcs[name]()
             if err:
                 break
         # PRECHECK 만 성공했으면 곧 NAV_TO_ZONE 이 올 테니 켜 둠. 그 밖에는 끝났으니 끔

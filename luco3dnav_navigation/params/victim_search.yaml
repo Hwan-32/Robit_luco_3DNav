@@ -1,0 +1,59 @@
+# VICTIM 단계 (2026-12-21): mission_goals.yaml 목표를 다 돈 뒤
+#   원점으로 이동 -> 팔을 들고 joint1 을 돌려가며 손목 카메라로 victim box 찾기 -> 팔 접기
+#   -> 상자 정면 앞 standoff 로 Nav2 -> 헤드 카메라로 다시 보고 정면 정렬 (fine_align)
+# mission.launch.py 가 mission 노드(mission:)와 victim_detector 노드(victim_detector:)에 넣음.
+# 고친 뒤: --symlink-install 이 아니면 colcon build, 미션 노드 다시 띄우기
+mission:
+  ros__parameters:
+    victim:
+      enable: true
+      origin: [0.0, 0.0, 0.0]            # 둘러볼 곳 x, y, yaw_deg (map, yaw 는 라이다 쪽 = goals 와 같은 기준)
+      # 팔 (luco_arm_grasp). arm_lifecycle 을 active 로 켜고, 끝나면 inactive (팔을 home 으로 접고 토크 끔, 팬에 U2D2 비켜 줌)
+      arm_lifecycle: /arm_hardware       # "" 이면 전원은 건드리지 않음 (그때는 arm_home_pose 로 접음)
+      arm_action: /arm_controller/follow_joint_trajectory
+      arm_joints: [arm_joint1, arm_joint2, arm_joint3, arm_joint4]
+      # 팔 올리는 경로: 관절 4개씩 이어 붙인 자세들 (rad). 마지막 자세 = 둘러보기 자세 (joint1 은 아래 scan 값으로 바뀜)
+      # 관절 사이를 직선 보간만 함 (MoveIt 충돌 검사 없음) -> home 에서 몸체/카메라 마스트에 안 닿게 중간 자세를 넣을 것
+      # 잡는 법: 팔을 원하는 자세로 두고  ros2 topic echo /joint_states --once  -> arm_joint1~4 값
+      # [0.0] = 미설정 (VICTIM 이 이유를 말하고 실패)
+      arm_up_path: [0.0]
+      arm_home_pose: [0.0]               # arm_lifecycle 이 "" 일 때만 씀 (관절 4개)
+      arm_speed: 0.4                     # rad/s, 가장 많이 도는 관절 기준
+      # 둘러볼 joint1 각도 (도, URDF 한계 +-177도). 가까운 끝부터 차례로, 찾으면 멈춤
+      # 카메라 마스트 / 라이다 쪽으로 돌릴 때 팔이 닿지 않는 범위만 넣을 것
+      scan_joint1_deg: [-135.0, -90.0, -45.0, 0.0, 45.0, 90.0, 135.0]
+      scan_settle: 0.6                   # 팔이 멈춘 뒤 찍기 전 기다림 (s)
+      min_hits: 3                        # 같은 상자(0.5 m 안)를 이만큼 검출하면 찾음 (한 각도에서 n_frames 장)
+      max_range: 4.0                     # 이보다 먼 검출은 버림 (m)
+      center_on_found: true              # 찾으면 상자를 화면 가운데에 두고 한 번 더 찍음
+      standoff: 0.7                      # 상자 면에서 로봇 중심(base_footprint)까지 (m). 헤드 카메라에 상자가 보이는 거리
+      detector: /victim_detector
+      far_camera: wrist                  # 둘러볼 때
+      near_camera: head                  # 앞에 서서 다시 볼 때 (팔 접은 뒤라 헤드)
+      refine_tries: 2
+      refine_radius: 0.8                 # 가까이서 본 상자가 먼 추정에서 이 안이면 같은 상자 (m)
+      refine_done_xy: 0.04               # 다시 본 목표가 이만큼 안 바뀌면 끝 (m)
+      refine_done_yaw_deg: 3.0
+
+victim_detector:
+  ros__parameters:
+    model_dir: ""                        # "" = $LUCO_MODEL_DIR 또는 ~/luco_ws/model 의 box_openvino_model
+    class_name: victim_box
+    conf: 0.5
+    n_frames: 3
+    max_depth: 5.0
+    z_min: 0.03                          # 바닥 위 이 높이부터 상자 점 (m)
+    z_max: 1.0
+    cameras: [wrist, head]
+    wrist:
+      color_topic: /camera/camera/color/image_raw
+      depth_topic: /camera/camera/aligned_depth_to_color/image_raw
+      info_topic: /camera/camera/color/camera_info
+      optical_frame: wrist_camera_optical_frame
+      camera_offset: [-0.0325, 0.0, -0.0023]   # optical 원점 -> 컬러 렌즈 (오른쪽, 아래, 앞 m). 헤드와 같게 가정, 실측 전
+    head:
+      color_topic: /head/camera/color/image_raw
+      depth_topic: /head/camera/aligned_depth_to_color/image_raw
+      info_topic: /head/camera/color/camera_info
+      optical_frame: head_camera_optical_frame
+      camera_offset: [-0.0325, 0.0, -0.0023]   # lucoCV box_pose.yaml 값

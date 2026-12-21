@@ -1,0 +1,158 @@
+"""victim box 위치 / 정면 계산 (numpy 만, ROS 없이 시험 가능). victim_detector.py 와 mission.py 가 씀.
+
+좌표: 점은 map (x, y, z). 상자 옆면은 수직이라 위에서 보면 선분 -> XY 에서 직선 RANSAC 으로 면을 찾음.
+면 법선 n 은 카메라 쪽(바깥)을 향하게 맞춤. 접근 목표 = 면 가운데 + n * standoff, 로봇 정면(카메라 쪽)이 -n.
+"""
+import math
+
+import numpy as np
+
+
+def deproject(mask, depth, K, depth_scale=0.001, min_d=0.2, max_d=5.0, stride=2):
+    """세그 마스크 안 깊이 픽셀 -> optical 좌표 점 (N, 3) [오른쪽, 아래, 앞]. depth 는 color 에 정렬된 영상"""
+    m = mask[::stride, ::stride]
+    d = depth[::stride, ::stride].astype(np.float32) * depth_scale
+    v, u = np.nonzero(m & (d > min_d) & (d < max_d))
+    if len(u) == 0:
+        return np.zeros((0, 3))
+    z = d[v, u]
+    u, v = u * stride, v * stride
+    fx, fy, cx, cy = K[0, 0], K[1, 1], K[0, 2], K[1, 2]
+    return np.stack([(u - cx) * z / fx, (v - cy) * z / fy, z], axis=1)
+
+
+def ransac_line(xy, tol=0.02, iters=150, rng=None):
+    """XY 점들에서 직선 하나. (점 p0, 방향 d(단위), 인라이어 bool) 또는 None"""
+    n = len(xy)
+    if n < 2:
+        return None
+    rng = rng or np.random.default_rng(0)
+    best, best_cnt = None, 0
+    for _ in range(iters):
+        i, j = rng.choice(n, 2, replace=False)
+        d = xy[j] - xy[i]
+        L = np.hypot(*d)
+        if L < 0.03:
+            continue
+        d = d / L
+        off = xy - xy[i]
+        dist = np.abs(off[:, 0] * d[1] - off[:, 1] * d[0])
+        inl = dist < tol
+        cnt = int(inl.sum())
+        if cnt > best_cnt:
+            best, best_cnt = inl, cnt
+    if best is None:
+        return None
+    # 인라이어로 다시 맞춤 (PCA)
+    pts = xy[best]
+    c = pts.mean(axis=0)
+    _, _, vt = np.linalg.svd(pts - c, full_matrices=False)
+    d = vt[0] / np.linalg.norm(vt[0])
+    off = xy - c
+    inl = np.abs(off[:, 0] * d[1] - off[:, 1] * d[0]) < tol
+    return c, d, inl
+
+
+def find_faces(xy, cam_xy, tol=0.02, min_pts=30, min_width=0.08, max_faces=3):
+    """XY 점에서 옆면(선분) 들. [{'c': 면 가운데, 'n': 바깥 법선, 'width', 'pts', 'dist': 카메라까지}]"""
+    faces = []
+    rest = xy
+    rng = np.random.default_rng(0)
+    for _ in range(max_faces):
+        if len(rest) < min_pts:
+            break
+        r = ransac_line(rest, tol=tol, rng=rng)
+        if r is None:
+            break
+        c, d, inl = r
+        if inl.sum() < min_pts:
+            break
+        pts = rest[inl]
+        t = (pts - c) @ d
+        lo, hi = np.percentile(t, 2), np.percentile(t, 98)     # 끝 몇 점은 잡음
+        width = hi - lo
+        mid = c + d * (lo + hi) / 2
+        n = np.array([-d[1], d[0]])
+        if n @ (np.asarray(cam_xy) - mid) < 0:                # 카메라 쪽을 향하게
+            n = -n
+        if width >= min_width:
+            faces.append({'c': mid, 'n': n, 'width': float(width), 'pts': int(inl.sum()),
+                          # 면 가운데까지 (직선까지 수직 거리로 하면 비스듬히 스친 옆면이 0 에 가까워져 뽑힘)
+                          'dist': float(np.linalg.norm(np.asarray(cam_xy) - mid))})
+        rest = rest[~inl]
+    return faces
+
+
+def front_face(faces, cam_xy):
+    """'정면' 으로 쓸 면: 카메라에 가장 가까운 면 (열린 상자 안쪽 벽도 카메라를 향하므로 가까운 것 = 바깥 면).
+    거리가 비슷하면(5 cm 안) 카메라를 더 정면으로 보는 면"""
+    if not faces:
+        return None
+    dmin = min(f['dist'] for f in faces)
+    near = [f for f in faces if f['dist'] <= dmin + 0.05]
+
+    def facing(f):
+        v = np.asarray(cam_xy) - f['c']
+        return float(f['n'] @ v / max(1e-6, np.linalg.norm(v)))
+    return max(near, key=facing)
+
+
+def estimate(points, cam_xy, z_min, z_max, face_tol=0.02, min_face_pts=30):
+    """map 점 (N, 3) -> {'xy': 상자 쪽 중앙값, 'face': 정면 또는 None, 'n_pts'} 또는 None (점 부족)"""
+    if len(points) == 0:
+        return None
+    p = points[(points[:, 2] > z_min) & (points[:, 2] < z_max)]
+    if len(p) < min_face_pts:
+        return None
+    xy = p[:, :2]
+    faces = find_faces(xy, cam_xy, tol=face_tol, min_pts=min_face_pts)
+    return {'xy': np.median(xy, axis=0), 'face': front_face(faces, cam_xy), 'faces': faces, 'n_pts': len(p)}
+
+
+def approach_goal(target_xy, normal, standoff):
+    """상자 면 앞 standoff 지점. (x, y, front_yaw): front_yaw = 로봇 정면(카메라 쪽)이 상자를 볼 때 방향"""
+    n = np.asarray(normal, dtype=float)
+    n = n / max(1e-9, np.linalg.norm(n))
+    x, y = np.asarray(target_xy, dtype=float) + n * standoff
+    return float(x), float(y), math.atan2(-n[1], -n[0])
+
+
+def dominant_face(faces, tol_deg=20.0):
+    """여러 번 본 면 중 가장 많이 지지받는 방향 (모서리에서 보면 프레임마다 다른 면을 고를 수 있어 평균 내면 대각선이 됨).
+    (법선, 면 가운데) 또는 (None, None)"""
+    if not faces:
+        return None, None
+    ns = np.array([f['n'] for f in faces], dtype=float)
+    w = np.array([f['pts'] for f in faces], dtype=float)
+    cos_tol = math.cos(math.radians(tol_deg))
+    support = [(w * (ns @ n > cos_tol)).sum() for n in ns]
+    sel = ns @ ns[int(np.argmax(support))] > cos_tol
+    n = (ns[sel] * w[sel, None]).sum(axis=0)
+    n /= np.linalg.norm(n)
+    return n, np.median([faces[i]['c'] for i in np.nonzero(sel)[0]], axis=0)
+
+
+def cluster(dets, radius=0.5):
+    """검출 [{'xy', 'score', 'face'...}] 를 위치로 묶음 -> 묶음 목록 (많이 본 순).
+    묶음: {'xy': 중앙값, 'hits', 'score': 평균, 'normal': 면 법선 평균 또는 None,
+           'face_c': 면 가운데 중앙값 또는 None, 'members'}"""
+    groups = []
+    for d in dets:
+        xy = np.asarray(d['xy'])
+        for g in groups:
+            if np.linalg.norm(g['sum'] / g['hits'] - xy) < radius:
+                g['sum'] += xy
+                g['hits'] += 1
+                g['members'].append(d)
+                break
+        else:
+            groups.append({'sum': xy.copy(), 'hits': 1, 'members': [d]})
+    out = []
+    for g in groups:
+        m = g['members']
+        normal, face_c = dominant_face([d['face'] for d in m if d.get('face')])
+        out.append({'xy': np.median([d['xy'] for d in m], axis=0), 'hits': g['hits'],
+                    'score': float(np.mean([d['score'] for d in m])), 'normal': normal,
+                    'face_c': face_c, 'members': m})
+    out.sort(key=lambda g: (g['hits'], g['score']), reverse=True)
+    return out
