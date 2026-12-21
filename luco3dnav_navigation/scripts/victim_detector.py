@@ -228,7 +228,9 @@ class VictimDetector(Node):
             self.get_logger().error(self.model_error)
         else:
             self.model_error = None
-            ids = [i for i, n in self.model.names.items() if n == self.class_name]
+            # lucoCV 모델 이름은 번호가 붙음 (01_victim_box) -> 앞 번호를 떼고도 비교
+            ids = [i for i, n in self.model.names.items()
+                   if n == self.class_name or re.sub(r'^\d+_', '', n) == self.class_name]
             self.class_id = ids[0] if ids else None
             if self.class_id is None:
                 self.model_error = f'모델에 {self.class_name} 없음 ({self.model.names})'
