@@ -524,7 +524,8 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /waypoints
       Value: true
-    # VICTIM 단계 디버깅 (2026-12-21): 검출 (분홍 구 + 초록 법선), 고른 상자/접근 목표 (노랑 구, 파랑 = 로봇 정면), 검출 영상
+    # VICTIM 단계 디버깅 (2026-12-21): 검출 (분홍 구 + 초록 법선), 고른 상자/접근 목표 (노랑 구, 파랑 = 로봇 정면), 검출 영상,
+    # 실시간 손목/헤드 카메라 (JPEG 압축, 헤드는 꺼 둠: WiFi). 압축 영상 표시에 ros-jazzy-compressed-image-transport 필요
     - Class: rviz_common/Group
       Displays:
         - Class: rviz_default_plugins/MarkerArray
@@ -565,6 +566,34 @@ Visualization Manager:
             Reliability Policy: Reliable
             Value: /victim_detector/debug/compressed
           Value: true
+        - Class: rviz_default_plugins/Image
+          Enabled: true
+          Max Value: 1
+          Median window: 5
+          Min Value: 0
+          Name: Wrist Camera (live)
+          Normalize Range: true
+          Topic:
+            Depth: 1
+            Durability Policy: Volatile
+            History Policy: Keep Last
+            Reliability Policy: Best Effort
+            Value: /camera/camera/color/image_raw/compressed
+          Value: true
+        - Class: rviz_default_plugins/Image
+          Enabled: false
+          Max Value: 1
+          Median window: 5
+          Min Value: 0
+          Name: Head Camera (live)
+          Normalize Range: true
+          Topic:
+            Depth: 1
+            Durability Policy: Volatile
+            History Policy: Keep Last
+            Reliability Policy: Best Effort
+            Value: /head/camera/color/image_raw/compressed
+          Value: false
       Enabled: true
       Name: Victim
   Enabled: true

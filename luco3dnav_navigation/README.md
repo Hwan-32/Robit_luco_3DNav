@@ -157,7 +157,11 @@ victim_luco --no-load  # 설정은 안 넣고 미션 노드 값 그대로
 | Victim Target | `/mission/victim_markers` | 고른 상자 면(노랑 구, 글자 = 본 횟수 / far / near n), 정면 법선, 접근 목표(파랑 화살표 = 로봇 정면이 볼 방향) |
 | Victim Camera | `/victim_detector/debug/compressed` | 마지막 검출 영상: victim 마스크(초록 = 위치 계산됨, 주황 = 깊이/점 부족), 다른 클래스(회색), 점수·점 수·면 폭·법선 각 |
 
-검출 영상은 검출을 부를 때만(둘러보는 각도마다, 앞에서 다시 볼 때) 나간다. JPEG 이라 WiFi 로도 가볍다.
+| Wrist Camera (live) | `/camera/camera/color/image_raw/compressed` | 손목 카메라 실시간 (켜짐) |
+| Head Camera (live) | `/head/camera/color/image_raw/compressed` | 헤드 카메라 실시간 (꺼 둠: WiFi 대역폭, 체크하면 나옴) |
+
+검출 영상은 검출을 부를 때만(둘러보는 각도마다, 앞에서 다시 볼 때) 나간다. 영상은 전부 JPEG 압축이라 WiFi 로도 가볍다.
+**개발 PC 에 압축 영상 플러그인이 있어야 RViz 에 보임**: `sudo apt install ros-jazzy-compressed-image-transport` (설치 뒤 RViz 다시 켜기).
 
 ## 정면과 주행 방향
 
