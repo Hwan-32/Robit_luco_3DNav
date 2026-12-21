@@ -7,6 +7,7 @@
                                    "face": {"c": [x, y], "n": [nx, ny], "width", "pts"} | null}]}
     (map 좌표. face 는 카메라에 가장 가까운 옆면, n 은 바깥(카메라 쪽) 법선)
   ~/markers (RViz): 상자 위치 구 + 면 법선 화살표.
+  ~/debug/compressed, ~/<카메라>/debug/compressed: 마지막 검출 프레임 (마스크 + 점수). 카메라별은 GUI 손목/헤드 칸용
 
 카메라 (cameras 파라미터, 기본 wrist / head): <이름>.color_topic, .depth_topic(color 에 정렬된 깊이), .info_topic,
   .optical_frame (URDF 프레임. realsense frame_id 는 URDF 와 안 이어져 있음), .camera_offset (optical 원점 -> 컬러 렌즈, m)
@@ -239,6 +240,8 @@ class VictimDetector(Node):
         self.marker_pub = self.create_publisher(MarkerArray, '~/markers', 1)
         # 마지막 검출 프레임: 마스크 + 점수/거리/정면 (RViz Image, 원격은 압축만). 검출 부를 때만 나감
         self.debug_pub = self.create_publisher(CompressedImage, '~/debug/compressed', 1)
+        # 카메라별 (luco_monitor 가 손목 / 헤드 칸에 검출할 때마다 잠깐 띄움)
+        self.cam_debug_pubs = {n: self.create_publisher(CompressedImage, f'~/{n}/debug/compressed', 1) for n in names}
         try:
             self.model = YoloSeg(model_dir, dp('device', 'AUTO'))
         except Exception as e:     # noqa: BLE001  openvino 없음 / 모델 없음 -> 서비스가 이유를 돌려줌
@@ -362,6 +365,8 @@ class VictimDetector(Node):
         if ok:
             msg = CompressedImage(header=header, format='jpeg', data=jpg.tobytes())
             self.debug_pub.publish(msg)
+            if cam in self.cam_debug_pubs:
+                self.cam_debug_pubs[cam].publish(msg)
 
     def publish_markers(self, dets):
         arr = MarkerArray()
