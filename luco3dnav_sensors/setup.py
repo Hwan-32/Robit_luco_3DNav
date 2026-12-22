@@ -19,11 +19,12 @@ setup(
     zip_safe=True,
     maintainer='lkh-ubuntu',
     maintainer_email='lkh060320@gmail.com',
-    description='Luco3DNav sensor drivers: EBIMU serial -> sensor_msgs/Imu, Velodyne VLP-16 launch',
+    description='Luco3DNav sensor drivers: EBIMU serial -> sensor_msgs/Imu, Velodyne VLP-16 launch, Arduino LED',
     license='MIT',
     entry_points={
         'console_scripts': [
             'ebimu_imu_node = luco3dnav_sensors.ebimu_imu_node:main',
+            'led_node = luco3dnav_sensors.led_node:main',
         ],
     },
 )
