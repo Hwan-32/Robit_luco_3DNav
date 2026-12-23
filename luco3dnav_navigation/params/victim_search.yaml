@@ -68,6 +68,18 @@ mission:
       side_box_depth: 0.0                # m
       side_box_margin: 0.1               # m
       side_footprint: [-0.37, 0.31, -0.23, 0.23]   # base_footprint xmin, xmax, ymin, ymax (nav2.yaml footprint 과 같게)
+      # 한 면에서 안 되면 다른 면으로 (2026-12-23 사용자: 면 앞은 비었는데 근처 장애물 때문에 정렬을 못 하고 오래 헤맴.
+      # 로그: Graceful 이 막힌 뒤 Nav2 로 143 초). 실패할 때마다 그때의 costmap 으로 여유를 다시 잼
+      side_max_tries: 3                  # 상자 위치를 한 번 잰 뒤 가 볼 면 수 (1 = 면 안 바꿈)
+      side_timeout: 45.0                 # s, 한 면 앞까지 이동 전체
+      side_near_radius: 1.0              # m, 접근 지점에서 이 안에 들어온 뒤
+      side_near_timeout: 20.0            # s, 이만큼 넘게 못 맞추면 포기 (잘 될 때는 4 ~ 7 초)
+      side_min_clearance: 0.05           # m, 바꿔 갈 면은 여유가 적어도 이만큼
+      side_align_xy: 0.15                # m, 정밀 정렬 뒤에도 이보다 벗어나 있으면 이 면은 실패
+      side_align_yaw_deg: 10.0
+      # 면을 다 해 봐도 안 되면 팔을 다시 들어 상자 위치를 새로 재고 처음부터
+      rescan_tries: 1                    # 0 = 안 함
+      rescan_clearance: 0.3              # m, 로봇 외곽 주변이 이보다 좁으면 팔을 안 들고 둘러볼 곳으로 돌아가서 잼
       detector: /victim_detector
       far_camera: wrist                  # 둘러볼 때
       near_camera: head                  # 앞에 서서 다시 볼 때 (팔 접은 뒤라 헤드)

@@ -52,6 +52,7 @@
       sweep:=false 거나 box_detector_node 가 없으면 예전처럼 scan_joint1_deg 마다 멈춰 찍기
    -> 팔 내리고 inactive -> 상자 정면 앞 standoff 로 Nav2 + fine_align -> 헤드 카메라로 다시 보고 정렬.
    본 면 앞이 global costmap 장애물로 좁으면 상자의 다른 면(옆/뒤) 중 빈 쪽으로 감 (victim.side_*, 2026-12-23).
+   한 면에서 막히거나 오래 걸리면 다른 면으로, 면을 다 해 봐도 안 되면 팔을 다시 들어 위치를 새로 재고 한 번 더 (victim.rescan_*).
    상태 victim origin -> victim arm up -> victim scanning .. -> victim found ..
      -> victim approaching .. -> victim aligned .. -> succeeded
 
@@ -156,6 +157,15 @@ VICTIM_DEFAULTS = {
     'side_box_depth': 0.0,
     'side_box_margin': 0.1,
     'side_footprint': [-0.37, 0.31, -0.23, 0.23],
+    'side_max_tries': 3,
+    'side_min_clearance': 0.05,
+    'side_timeout': 45.0,
+    'side_near_radius': 1.0,
+    'side_near_timeout': 20.0,
+    'side_align_xy': 0.15,
+    'side_align_yaw_deg': 10.0,
+    'rescan_tries': 1,
+    'rescan_clearance': 0.3,
     'detector': '/victim_detector',
     'far_camera': 'wrist',
     'near_camera': 'head',
@@ -656,6 +666,15 @@ class Mission(Node):
         self.side_box_depth = float(g('side_box_depth'))
         self.side_box_margin = float(g('side_box_margin'))
         self.side_footprint = [float(a) for a in g('side_footprint')]
+        self.side_max_tries = max(1, int(g('side_max_tries')))
+        self.side_min_clearance = float(g('side_min_clearance'))
+        self.side_timeout = float(g('side_timeout'))
+        self.side_near_radius = float(g('side_near_radius'))
+        self.side_near_timeout = float(g('side_near_timeout'))
+        self.side_align_xy = float(g('side_align_xy'))
+        self.side_align_yaw = math.radians(float(g('side_align_yaw_deg')))
+        self.rescan_tries = int(g('rescan_tries'))
+        self.rescan_clearance = float(g('rescan_clearance'))
         self.victim_detector = g('detector')
         self.victim_far_cam = g('far_camera')
         self.victim_near_cam = g('near_camera')
@@ -694,13 +713,51 @@ class Mission(Node):
                 return err
             target, err = self.victim_scan()
             if target is not None:
-                return self.victim_approach(target)
+                return self.victim_reach(target, o, i)
             if self.cancelled or not err.startswith('victim box 못 찾음'):
                 return err
             missed.append(f'{i}번 {err}')
             if i < len(self.victim_origins):
                 self.get_logger().warn(f'{i}번 곳에서 {err} -> {i + 1}번 곳으로')
         return ' / '.join(missed)
+
+    def victim_reach(self, target, o, idx):
+        """상자 앞까지. 면을 바꿔 가며 해도 안 되면 (SIDE_FAIL) 팔을 다시 들어 위치를 새로 재고 처음부터 (rescan_tries 번)"""
+        for k in range(self.rescan_tries + 1):
+            err = self.victim_approach(target)
+            if err is None or self.cancelled or not err.startswith(self.SIDE_FAIL) or k >= self.rescan_tries:
+                return err
+            self.get_logger().warn(f'{err} -> 상자 위치 다시 재기 ({k + 1}/{self.rescan_tries})')
+            target, e = self.victim_rescan(o, idx)
+            if target is None:
+                return e if self.cancelled else f'{err}, 다시 찾기 실패 ({e})'
+
+    def victim_rescan(self, o, idx):
+        """그 자리에서 팔을 들어 다시 찾기. 주변이 좁으면 (외곽에서 rescan_clearance 안에 장애물, 테이블 등에 팔이 닿을 수 있음)
+        또는 그 자리에서 못 찾으면 둘러볼 곳으로 돌아가서. (상자 묶음, 실패 이유)"""
+        from tf2_ros import Buffer, TransformListener
+        buf = Buffer()
+        listener = TransformListener(buf, self, spin_thread=False)
+        try:
+            obst, pose = self.costmap_obstacles(), self.robot_pose(buf)
+        finally:
+            listener.unregister()
+        if self.cancelled:
+            return None, '취소됨'
+        room = None if obst is None or pose is None else vg.footprint_clearance(obst, pose, self.side_footprint)
+        if room is not None and room >= self.rescan_clearance:
+            self.status('victim rescan 그 자리에서')
+            target, err = self.victim_scan()
+            if target is not None or self.cancelled or not err.startswith('victim box 못 찾음'):
+                return target, err
+            self.get_logger().warn(f'그 자리에서 {err} -> 둘러볼 곳으로')
+        else:
+            self.get_logger().warn('주변 여유 ' + ('모름' if room is None else f'{room:.2f} m')
+                                   + f' (기준 {self.rescan_clearance} m) -> 팔을 들지 않고 둘러볼 곳으로 돌아감')
+        err = self.victim_go_origin(o, idx)
+        if err:
+            return None, err
+        return self.victim_scan()
 
     def victim_go_origin(self, o, idx=1):
         """둘러볼 곳으로. 장애물로 정확히 못 가도 origin_near_radius 안에서 origin_near_timeout 초 넘게 헤매거나
@@ -1190,95 +1247,155 @@ class Mission(Node):
         co, so = math.cos(oyaw), math.sin(oyaw)
         return np.stack([info.origin.position.x + co * lx - so * ly, info.origin.position.y + so * lx + co * ly], axis=1)
 
-    def victim_pick_side(self, target, buf):
-        """본 면 앞이 장애물로 좁으면 상자의 다른 면(옆/뒤) 중 가장 빈 쪽으로 (2026-12-23 사용자).
+    SIDE_NAMES = ['본 면', '왼쪽 면', '뒷면', '오른쪽 면']
+    SIDE_FAIL = 'victim box 앞 이동 실패'        # 이 말로 시작하면 다시 찾기 대상 (victim_reach)
+
+    def victim_pick_side(self, box, buf, tried):
+        """접근할 면 번호 (box_faces) 또는 None (더 가 볼 면 없음). 2026-12-23 사용자.
         global costmap 치명 칸과 접근 길(standoff -> final_min_center_dist 까지 로봇 외곽이 쓸고 가는 사각형) 사이 여유로 판단.
-        (anchor, normal) 또는 None (그대로)"""
+        처음: 본 면이 좁으면 빈 면 (choose_face). 실패한 뒤 (tried): 그때의 costmap 으로 다시 재서 남은 면 중에서 (next_face)"""
         import numpy as np
-        if not self.side_check:
-            return None
-        box = vg.box_from_group(target, self.side_box_depth)
-        if box is None:
-            return None
+        faces = vg.box_faces(box)
         obst = self.costmap_obstacles()
+        pose = self.robot_pose(buf)
+        xy = None if pose is None else pose[:2]
         if obst is None:
-            self.get_logger().warn(f'{self.side_costmap} 안 옴 -> 본 면으로 접근 (주변 장애물 확인 안 함)')
-            return None
+            self.get_logger().warn(f'{self.side_costmap} 안 옴 -> 주변 장애물 확인 안 함')
+            return vg.next_face(None, faces, tried, 0.0, 0.0, self.victim_standoff, xy) if tried else 0
         # 상자 근처만 (접근 길 + 여유)
         reach = max(box['half']) + self.victim_standoff + 1.0
         obst = obst[np.linalg.norm(obst - box['c'], axis=1) < reach]
-        pose = self.robot_pose(buf)
         k, clear = vg.choose_face(obst, box, self.victim_standoff, self.final_min_center, self.side_footprint,
-                                  self.side_clearance, self.side_box_margin,
-                                  None if pose is None else pose[:2])
-        names = ['본 면', '왼쪽 면', '뒷면', '오른쪽 면']
-        desc = ', '.join(f"{names[i]} {'열림' if math.isinf(c) else f'{c:.2f} m'}" for i, c in enumerate(clear))
+                                  self.side_clearance, self.side_box_margin, xy)
+        if tried:
+            k = vg.next_face(clear, faces, tried, self.side_clearance, self.side_min_clearance, self.victim_standoff, xy)
+        desc = ', '.join(f"{self.SIDE_NAMES[i]} {'열림' if math.isinf(c) else f'{c:.2f} m'}"
+                         + (' (실패함)' if i in tried else '') for i, c in enumerate(clear))
         hw, hd = box['half']
         self.get_logger().info(f'접근 면 여유 (상자 {2 * hw:.2f} x {2 * hd:.2f} m, 기준 {self.side_clearance} m): {desc}'
-                               f' -> {names[k]}')
-        if k == 0:
-            return None
-        self.status(f'victim side: {names[k]} 로 (본 면 앞 여유 {clear[0]:.2f} m)')
-        a, n = vg.box_faces(box)[k]
-        return a, n
+                               f" -> {'갈 만한 면 없음' if k is None else self.SIDE_NAMES[k]}")
+        return k
 
     def victim_goal(self, anchor, normal):
         x, y, front = vg.approach_goal(anchor, normal, self.victim_standoff)
         return {'name': 'victim', 'x': x, 'y': y, 'yaw': wrap(front + math.pi), 'precise': True}   # Nav2 = 라이다 쪽
 
     def victim_approach(self, target):
+        """상자 앞 정렬. 한 면에서 막히거나 오래 걸리면 (victim_try_side) 다른 면으로, side_max_tries 면까지"""
         from tf2_ros import Buffer, TransformListener
         buf = Buffer()
         listener = TransformListener(buf, self, spin_thread=False)
         try:
-            anchor = target['face_c'] if target['face_c'] is not None else target['xy']
-            normal = target['normal']
-            side = self.victim_pick_side(target, buf)
-            if side is not None:
-                anchor, normal = side
-            if normal is None:      # 면을 못 봤으면 지금 로봇 쪽에서 들어감
-                pose = self.robot_pose(buf)
-                if pose is None:
-                    return f'TF {self.frame}->{self.base_frame} 없음'
-                normal = (pose[0] - anchor[0], pose[1] - anchor[1])
-            g = self.victim_goal(anchor, normal)
-            self.publish_victim(anchor, normal, g, 'far')
-            self.status(f"victim approaching ({g['x']:.2f}, {g['y']:.2f})")
-            err = self.go(g)
-            if err:
-                return f'victim box 앞 이동 실패 ({err})'
-            if self.fine_align(g):
-                return '취소됨'
-            # 가까이서 near_camera 로 다시 보고 정면 맞추기
-            for k in range(self.victim_refine):
-                r, err = self.detect(self.victim_near_cam)
-                if err:
-                    self.get_logger().warn(f'가까이서 다시 보기 실패 ({err}) -> 먼 추정으로 끝')
-                    break
-                near = [d for d in r['dets'] if math.dist(d['xy'], anchor) < self.victim_refine_radius]
-                groups = vg.cluster(near)
-                if not groups or groups[0]['normal'] is None:
-                    self.get_logger().warn(f'{self.victim_near_cam} 카메라에 상자 면이 안 보임 -> 먼 추정으로 끝')
-                    break
-                anchor, normal = groups[0]['face_c'], groups[0]['normal']
-                g2 = self.victim_goal(anchor, normal)
-                dxy = math.hypot(g2['x'] - g['x'], g2['y'] - g['y'])
-                dyaw = abs(wrap(g2['yaw'] - g['yaw']))
-                self.get_logger().info(f'다시 본 정면: 목표 {dxy * 100:.0f} cm, {math.degrees(dyaw):.1f}도 바뀜')
-                g = g2
-                self.publish_victim(anchor, normal, g, f'near {k + 1}')
-                if self.fine_align(g):
+            box = vg.box_from_group(target, self.side_box_depth) if self.side_check else None
+            if box is None:         # 면을 못 봤거나 side_check false: 본 쪽(없으면 지금 로봇 쪽)으로 한 번만
+                anchor = target['face_c'] if target['face_c'] is not None else target['xy']
+                normal = target['normal']
+                if normal is None:
+                    pose = self.robot_pose(buf)
+                    if pose is None:
+                        return f'TF {self.frame}->{self.base_frame} 없음'
+                    normal = (pose[0] - anchor[0], pose[1] - anchor[1])
+                return self.victim_try_side(buf, anchor, normal)
+            tried, why = [], []
+            while len(tried) < self.side_max_tries:
+                k = self.victim_pick_side(box, buf, tried)
+                if self.cancelled:
                     return '취소됨'
-                if dxy < self.victim_done_xy and dyaw < self.victim_done_yaw:
+                if k is None:
                     break
-            if self.final_advance > 0.0:
-                err = self.victim_advance(buf, anchor, normal)
-                if err:
+                if k or tried:
+                    self.status(f'victim side: {self.SIDE_NAMES[k]} 로')
+                err = self.victim_try_side(buf, *vg.box_faces(box)[k])
+                if err is None or self.cancelled or not err.startswith(self.SIDE_FAIL):
                     return err
-            self.status(f"victim aligned ({anchor[0]:.2f}, {anchor[1]:.2f})")
-            return None
+                self.get_logger().warn(f'{self.SIDE_NAMES[k]}: {err}')
+                tried.append(k)
+                why.append(self.SIDE_NAMES[k])
+            return f"{self.SIDE_FAIL} (가 본 면: {', '.join(why)})"
         finally:
             listener.unregister()
+
+    def side_watch(self, buf, g):
+        """go() 의 abort 함수. side_timeout 초가 지나거나, 목표 side_near_radius 안에서 side_near_timeout 초 넘게
+        못 맞추면 True (한 번 True 면 계속). 이유는 .why"""
+        t0, since = time.time(), [None]
+
+        def watch():
+            if watch.why:
+                return True
+            now = time.time()
+            try:
+                t = buf.lookup_transform(self.frame, self.base_frame, rclpy.time.Time()).transform.translation
+                near = math.hypot(t.x - g['x'], t.y - g['y']) <= self.side_near_radius
+            except Exception:
+                near = False
+            since[0] = (since[0] or now) if near else None
+            if near and now - since[0] > self.side_near_timeout:
+                watch.why = f'앞에서 {self.side_near_timeout:.0f}초 넘게 못 맞춤'
+            elif now - t0 > self.side_timeout:
+                watch.why = f'{self.side_timeout:.0f}초 안에 못 감'
+            return bool(watch.why)
+        watch.why = ''
+        return watch
+
+    def side_misaligned(self, buf, g):
+        """정렬 뒤에도 목표에서 많이 벗어나 있으면 이유, 아니면 '' (fine_align 은 못 맞춰도 None 을 돌려줌)"""
+        pose = self.robot_pose(buf)
+        if pose is None:
+            return ''
+        d, a = math.hypot(g['x'] - pose[0], g['y'] - pose[1]), abs(wrap(g['yaw'] - pose[2]))
+        if d <= self.side_align_xy and a <= self.side_align_yaw:
+            return ''
+        return f'정렬 안 됨: {d * 100:.0f} cm, {math.degrees(a):.0f}도 남음'
+
+    def victim_try_side(self, buf, anchor, normal):
+        """한 면으로 접근 + 정렬 + 직진. 성공 None. 이 면에서 안 되면 SIDE_FAIL 로 시작하는 이유"""
+        g = self.victim_goal(anchor, normal)
+        self.publish_victim(anchor, normal, g, 'far')
+        self.status(f"victim approaching ({g['x']:.2f}, {g['y']:.2f})")
+        watch = self.side_watch(buf, g)
+        err = self.go(g, abort=watch)
+        if self.cancelled:
+            return '취소됨'
+        if err:
+            self.cmd(0.0, 0.0)
+            return f'{self.SIDE_FAIL} ({watch.why or err})'
+        if self.fine_align(g):
+            return '취소됨'
+        bad = self.side_misaligned(buf, g)
+        if bad:
+            return f'{self.SIDE_FAIL} ({bad})'
+        # 가까이서 near_camera 로 다시 보고 정면 맞추기
+        for k in range(self.victim_refine):
+            r, err = self.detect(self.victim_near_cam)
+            if err:
+                self.get_logger().warn(f'가까이서 다시 보기 실패 ({err}) -> 먼 추정으로 끝')
+                break
+            near = [d for d in r['dets'] if math.dist(d['xy'], anchor) < self.victim_refine_radius]
+            groups = vg.cluster(near)
+            if not groups or groups[0]['normal'] is None:
+                self.get_logger().warn(f'{self.victim_near_cam} 카메라에 상자 면이 안 보임 -> 먼 추정으로 끝')
+                break
+            anchor, normal = groups[0]['face_c'], groups[0]['normal']
+            g2 = self.victim_goal(anchor, normal)
+            dxy = math.hypot(g2['x'] - g['x'], g2['y'] - g['y'])
+            dyaw = abs(wrap(g2['yaw'] - g['yaw']))
+            self.get_logger().info(f'다시 본 정면: 목표 {dxy * 100:.0f} cm, {math.degrees(dyaw):.1f}도 바뀜')
+            g = g2
+            self.publish_victim(anchor, normal, g, f'near {k + 1}')
+            if self.fine_align(g):
+                return '취소됨'
+            bad = self.side_misaligned(buf, g)
+            if bad:
+                return f'{self.SIDE_FAIL} ({bad})'
+            if dxy < self.victim_done_xy and dyaw < self.victim_done_yaw:
+                break
+        if self.final_advance > 0.0:
+            err = self.victim_advance(buf, anchor, normal)
+            if err:
+                return err
+        self.status(f"victim aligned ({anchor[0]:.2f}, {anchor[1]:.2f})")
+        return None
 
     def goto_loop(self):
         """GOTO: 목표를 기다렸다가 이동. 이동 중 새 목표가 오면 바꿈. 성공하면 None"""

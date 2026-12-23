@@ -222,3 +222,34 @@ def choose_face(obst_xy, box, d_far, d_near, footprint, clear_ok, margin=0.1, ro
         return min(ok, key=lambda k: np.linalg.norm(faces[k][0] + faces[k][1] * d_far - np.asarray(robot_xy))), clear
     best = int(np.argmax(clear))
     return (best if clear[best] > clear[0] else 0), clear
+
+
+def next_face(clear, faces, tried, clear_ok, min_clear, d_far, robot_xy=None):
+    """접근에 실패한 뒤 다음에 가 볼 면 번호 또는 None. tried = 이미 가 본 면.
+    clear_ok 이상인 면 중 접근 지점이 로봇에서 가까운 면, 없으면 min_clear 이상인 면 중 가장 빈 면.
+    clear 가 None (costmap 안 옴) 이면 여유를 모르므로 로봇에서 가까운 면"""
+    left = [k for k in range(len(faces)) if k not in tried]
+    if clear is not None:
+        left = [k for k in left if clear[k] >= min_clear]
+        ok = [k for k in left if clear[k] >= clear_ok]
+        if left and not ok:
+            return max(left, key=lambda k: clear[k])
+        left = ok
+    if not left:
+        return None
+    if robot_xy is None:
+        return left[0]
+    return min(left, key=lambda k: np.linalg.norm(faces[k][0] + faces[k][1] * d_far - np.asarray(robot_xy)))
+
+
+def footprint_clearance(obst_xy, pose, footprint):
+    """로봇 (x, y, yaw) 외곽에서 가장 가까운 장애물까지 거리 (m, 없으면 inf)"""
+    p = np.asarray(obst_xy, dtype=float).reshape(-1, 2)
+    if len(p) == 0:
+        return float('inf')
+    c, s = math.cos(pose[2]), math.sin(pose[2])
+    b = (p - np.asarray(pose[:2], dtype=float)) @ np.array([[c, -s], [s, c]])
+    xmin, xmax, ymin, ymax = footprint
+    du = np.maximum.reduce([xmin - b[:, 0], np.zeros(len(b)), b[:, 0] - xmax])
+    dv = np.maximum.reduce([ymin - b[:, 1], np.zeros(len(b)), b[:, 1] - ymax])
+    return float(np.hypot(du, dv).min())
