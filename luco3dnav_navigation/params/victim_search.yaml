@@ -71,9 +71,9 @@ mission:
       # 한 면에서 안 되면 다른 면으로 (2026-12-23 사용자: 면 앞은 비었는데 근처 장애물 때문에 정렬을 못 하고 오래 헤맴.
       # 로그: Graceful 이 막힌 뒤 Nav2 로 143 초). 실패할 때마다 그때의 costmap 으로 여유를 다시 잼
       side_max_tries: 3                  # 상자 위치를 한 번 잰 뒤 가 볼 면 수 (1 = 면 안 바꿈)
-      side_timeout: 45.0                 # s, 한 면 앞까지 이동 전체
-      side_near_radius: 1.0              # m, 접근 지점에서 이 안에 들어온 뒤
-      side_near_timeout: 20.0            # s, 이만큼 넘게 못 맞추면 포기 (잘 될 때는 4 ~ 7 초)
+      side_controller: BoxApproach       # 상자 앞까지 쓸 컨트롤러 (nav2.yaml, RPP). "" = 예전처럼 MPPI -> Graceful
+      side_stuck_time: 25.0              # s, 이만큼 제자리(15 cm, 25 도 안)면 다른 면으로. 움직이고 있으면 기다림
+      side_timeout: 120.0                # s, 한 면 앞까지 이동 전체
       side_min_clearance: 0.05           # m, 바꿔 갈 면은 여유가 적어도 이만큼
       # 네 면이 다 막혀 보일 때 다시 재며 기다리는 시간. STVL 기억(voxel_decay 5 s)보다 길게:
       # 상자를 옮긴 사람이나 지나간 로봇의 자국이 사라지면 바로 진행

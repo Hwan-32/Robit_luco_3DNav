@@ -161,9 +161,9 @@ VICTIM_DEFAULTS = {
     'side_footprint': [-0.37, 0.31, -0.23, 0.23],
     'side_max_tries': 3,
     'side_min_clearance': 0.05,
-    'side_timeout': 45.0,
-    'side_near_radius': 1.0,
-    'side_near_timeout': 20.0,
+    'side_timeout': 120.0,
+    'side_stuck_time': 25.0,
+    'side_controller': 'BoxApproach',
     'side_align_xy': 0.15,
     'side_align_yaw_deg': 10.0,
     'side_wait': 12.0,
@@ -287,6 +287,7 @@ class Mission(Node):
         self.arm = None                 # FollowJointTrajectory (arm_action 이 바뀌면 다시 만듦)
         # RViz 디버깅: 고른 상자, 정면 법선, 접근 목표 (rviz/navigation.rviz)
         self.victim_marker_pub = self.create_publisher(MarkerArray, '/mission/victim_markers', latched)
+        self.ctrl_pub = self.create_publisher(String, '/controller_selector', latched)     # BT ControllerSelector 와 같은 QoS
         self.get_logger().info('VICTIM (/mission/step/victim 으로만): '
                                + self.victim_summary())
         names = ', '.join(f"{g['name']}({g['x']:.2f}, {g['y']:.2f}, {math.degrees(g['yaw']):.0f}도)"
@@ -509,8 +510,10 @@ class Mission(Node):
         self.get_logger().warn(f"{g['name']}: Graceful 접근 실패 ({a_err}) -> Nav2 로 끝까지")
         return self.nav_to(g, abort)
 
-    def nav_to(self, g, abort=None, near=None):
-        """Nav2 /navigate_to_pose. near 리스트를 주면 남은 경로가 approach_dist 안일 때 멈추고 near 에 표시"""
+    def nav_to(self, g, abort=None, near=None, controller='FollowPath'):
+        """Nav2 /navigate_to_pose. near 리스트를 주면 남은 경로가 approach_dist 안일 때 멈추고 near 에 표시.
+        controller: controller_server 의 컨트롤러 이름 (BT ControllerSelector). 매번 보내므로 다음 이동에 안 남음"""
+        self.ctrl_pub.publish(String(data=controller))
         msg = NavigateToPose.Goal()
         p = PoseStamped()
         p.header.frame_id = self.frame
@@ -681,8 +684,8 @@ class Mission(Node):
         self.side_max_tries = max(1, int(g('side_max_tries')))
         self.side_min_clearance = float(g('side_min_clearance'))
         self.side_timeout = float(g('side_timeout'))
-        self.side_near_radius = float(g('side_near_radius'))
-        self.side_near_timeout = float(g('side_near_timeout'))
+        self.side_stuck_time = float(g('side_stuck_time'))
+        self.side_controller = g('side_controller')
         self.side_align_xy = float(g('side_align_xy'))
         self.side_align_yaw = math.radians(float(g('side_align_yaw_deg')))
         self.side_wait = float(g('side_wait'))
@@ -1483,23 +1486,29 @@ class Mission(Node):
         finally:
             listener.unregister()
 
-    def side_watch(self, buf, g):
-        """go() 의 abort 함수. side_timeout 초가 지나거나, 목표 side_near_radius 안에서 side_near_timeout 초 넘게
-        못 맞추면 True (한 번 True 면 계속). 이유는 .why"""
-        t0, since = time.time(), [None]
+    def side_watch(self, buf):
+        """이동의 abort 함수. 움직이고 있으면 기다리고, side_stuck_time 초 동안 제자리 (15 cm, 25 도 안) 거나
+        전체 side_timeout 초를 넘으면 True (한 번 True 면 계속). 이유는 .why
+        (2026-12-23: 상자 앞 20 초 제한이 짧아 0.9 m 씩 빈 면도 버렸음)"""
+        t0 = time.time()
+        ref = [None, t0]
 
         def watch():
             if watch.why:
                 return True
             now = time.time()
             try:
-                t = buf.lookup_transform(self.frame, self.base_frame, rclpy.time.Time()).transform.translation
-                near = math.hypot(t.x - g['x'], t.y - g['y']) <= self.side_near_radius
+                t = buf.lookup_transform(self.frame, self.base_frame, rclpy.time.Time()).transform
+                q = t.rotation
+                p = (t.translation.x, t.translation.y,
+                     math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
             except Exception:
-                near = False
-            since[0] = (since[0] or now) if near else None
-            if near and now - since[0] > self.side_near_timeout:
-                watch.why = f'앞에서 {self.side_near_timeout:.0f}초 넘게 못 맞춤'
+                p = None
+            if p is not None and (ref[0] is None or math.dist(p[:2], ref[0][:2]) > 0.15
+                                  or abs(wrap(p[2] - ref[0][2])) > math.radians(25.0)):
+                ref[0], ref[1] = p, now
+            if now - ref[1] > self.side_stuck_time:
+                watch.why = f'{self.side_stuck_time:.0f}초 동안 못 움직임'
             elif now - t0 > self.side_timeout:
                 watch.why = f'{self.side_timeout:.0f}초 안에 못 감'
             return bool(watch.why)
@@ -1533,8 +1542,13 @@ class Mission(Node):
         empty = f'{self.LOST} (라이다: 상자 자리가 비었음)'
         if lidar is not None and lidar.settle(1.0 + self.lidar_gone_time) == 'gone':      # 팔 내리는 사이 옮겨졌는지
             return empty
-        watch = self.side_watch(buf, g)
-        err = self.go(g, abort=watch if lidar is None else lambda: lidar.gone or watch())
+        watch = self.side_watch(buf)
+        stop = watch if lidar is None else lambda: lidar.gone or watch()
+        if self.side_controller:        # RPP 로 끝까지. 마지막 25 cm / 17 도는 fine_align
+            err = self.nav_to(g, stop, controller=self.side_controller)
+            self.ctrl_pub.publish(String(data='FollowPath'))        # RViz 등에서 바로 보내는 목표에 안 남게
+        else:
+            err = self.go(g, abort=stop)
         if self.cancelled:
             return '취소됨'
         if lidar is not None and lidar.gone:
