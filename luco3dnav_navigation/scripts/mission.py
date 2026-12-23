@@ -51,6 +51,7 @@
       보다가 victim box 가 보이면 멈추고 손목 카메라 깊이 검출 (victim_detector) 로 정확한 위치 (sweep, 2026-12-21).
       sweep:=false 거나 box_detector_node 가 없으면 예전처럼 scan_joint1_deg 마다 멈춰 찍기
    -> 팔 내리고 inactive -> 상자 정면 앞 standoff 로 Nav2 + fine_align -> 헤드 카메라로 다시 보고 정렬.
+   본 면 앞이 global costmap 장애물로 좁으면 상자의 다른 면(옆/뒤) 중 빈 쪽으로 감 (victim.side_*, 2026-12-23).
    상태 victim origin -> victim arm up -> victim scanning .. -> victim found ..
      -> victim approaching .. -> victim aligned .. -> succeeded
 
@@ -149,6 +150,12 @@ VICTIM_DEFAULTS = {
     'final_advance': 0.4,
     'final_min_center_dist': 0.35,
     'final_lateral_tol': 0.015,
+    'side_check': True,
+    'side_costmap': '/global_costmap/costmap',
+    'side_clearance': 0.2,
+    'side_box_depth': 0.0,
+    'side_box_margin': 0.1,
+    'side_footprint': [-0.37, 0.31, -0.23, 0.23],
     'detector': '/victim_detector',
     'far_camera': 'wrist',
     'near_camera': 'head',
@@ -643,6 +650,12 @@ class Mission(Node):
         self.final_advance = float(g('final_advance'))
         self.final_min_center = float(g('final_min_center_dist'))
         self.final_lateral_tol = float(g('final_lateral_tol'))
+        self.side_check = bool(g('side_check'))
+        self.side_costmap = g('side_costmap')
+        self.side_clearance = float(g('side_clearance'))
+        self.side_box_depth = float(g('side_box_depth'))
+        self.side_box_margin = float(g('side_box_margin'))
+        self.side_footprint = [float(a) for a in g('side_footprint')]
         self.victim_detector = g('detector')
         self.victim_far_cam = g('far_camera')
         self.victim_near_cam = g('near_camera')
@@ -1148,6 +1161,66 @@ class Mission(Node):
                                    f'방향 오차 {math.degrees(wrap(face_yaw - pose[2])):+.1f}도')
         return None
 
+    def costmap_obstacles(self, timeout=3.0):
+        """side_costmap (OccupancyGrid) 의 치명 칸(100) 가운데 map 좌표 (N, 2) 또는 None (안 옴)"""
+        import numpy as np
+        from nav_msgs.msg import OccupancyGrid
+        got = []
+        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        sub = self.create_subscription(OccupancyGrid, self.side_costmap, got.append, qos, callback_group=self.cb)
+        try:
+            end = time.time() + timeout
+            while not got and time.time() < end and not self.cancelled:
+                time.sleep(0.05)
+        finally:
+            self.destroy_subscription(sub)
+        if not got:
+            return None
+        m = got[-1]
+        if m.header.frame_id and m.header.frame_id != self.frame:
+            self.get_logger().warn(f'{self.side_costmap} frame {m.header.frame_id} != {self.frame} -> 면 고르기 안 함')
+            return None
+        info = m.info
+        grid = np.asarray(m.data, dtype=np.int16).reshape(info.height, info.width)
+        r, c = np.nonzero(grid >= 100)
+        q = info.origin.orientation
+        oyaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        lx, ly = (c + 0.5) * info.resolution, (r + 0.5) * info.resolution
+        co, so = math.cos(oyaw), math.sin(oyaw)
+        return np.stack([info.origin.position.x + co * lx - so * ly, info.origin.position.y + so * lx + co * ly], axis=1)
+
+    def victim_pick_side(self, target, buf):
+        """본 면 앞이 장애물로 좁으면 상자의 다른 면(옆/뒤) 중 가장 빈 쪽으로 (2026-12-23 사용자).
+        global costmap 치명 칸과 접근 길(standoff -> final_min_center_dist 까지 로봇 외곽이 쓸고 가는 사각형) 사이 여유로 판단.
+        (anchor, normal) 또는 None (그대로)"""
+        import numpy as np
+        if not self.side_check:
+            return None
+        box = vg.box_from_group(target, self.side_box_depth)
+        if box is None:
+            return None
+        obst = self.costmap_obstacles()
+        if obst is None:
+            self.get_logger().warn(f'{self.side_costmap} 안 옴 -> 본 면으로 접근 (주변 장애물 확인 안 함)')
+            return None
+        # 상자 근처만 (접근 길 + 여유)
+        reach = max(box['half']) + self.victim_standoff + 1.0
+        obst = obst[np.linalg.norm(obst - box['c'], axis=1) < reach]
+        pose = self.robot_pose(buf)
+        k, clear = vg.choose_face(obst, box, self.victim_standoff, self.final_min_center, self.side_footprint,
+                                  self.side_clearance, self.side_box_margin,
+                                  None if pose is None else pose[:2])
+        names = ['본 면', '왼쪽 면', '뒷면', '오른쪽 면']
+        desc = ', '.join(f"{names[i]} {'열림' if math.isinf(c) else f'{c:.2f} m'}" for i, c in enumerate(clear))
+        hw, hd = box['half']
+        self.get_logger().info(f'접근 면 여유 (상자 {2 * hw:.2f} x {2 * hd:.2f} m, 기준 {self.side_clearance} m): {desc}'
+                               f' -> {names[k]}')
+        if k == 0:
+            return None
+        self.status(f'victim side: {names[k]} 로 (본 면 앞 여유 {clear[0]:.2f} m)')
+        a, n = vg.box_faces(box)[k]
+        return a, n
+
     def victim_goal(self, anchor, normal):
         x, y, front = vg.approach_goal(anchor, normal, self.victim_standoff)
         return {'name': 'victim', 'x': x, 'y': y, 'yaw': wrap(front + math.pi), 'precise': True}   # Nav2 = 라이다 쪽
@@ -1159,6 +1232,9 @@ class Mission(Node):
         try:
             anchor = target['face_c'] if target['face_c'] is not None else target['xy']
             normal = target['normal']
+            side = self.victim_pick_side(target, buf)
+            if side is not None:
+                anchor, normal = side
             if normal is None:      # 면을 못 봤으면 지금 로봇 쪽에서 들어감
                 pose = self.robot_pose(buf)
                 if pose is None:

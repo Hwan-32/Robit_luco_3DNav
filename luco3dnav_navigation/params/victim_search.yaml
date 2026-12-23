@@ -57,6 +57,17 @@ mission:
       final_min_center_dist: 0.35        # 상자 면에서 로봇 중심까지 이보다 가까이는 안 감 (m)
       # 다가가면서 옆 어긋남(상자 중심선에서 로봇 중심까지)이 이보다 크면 중심선 쪽으로 틀어서 가고 끝에 정면으로 다시 돌림
       final_lateral_tol: 0.015           # m
+      # 접근할 면 고르기 (2026-12-23 사용자): 본 면 앞이 장애물에 가까워 정렬을 못할 때가 있음 ->
+      # global costmap 치명 칸으로 상자 네 면 앞 접근 길(로봇 중심이 면에서 standoff -> final_min_center_dist 까지
+      # 로봇 외곽이 쓸고 가는 사각형)의 여유를 재서, 본 면 여유가 side_clearance 보다 작으면 여유가 되는 다른 면
+      # (여럿이면 로봇에서 가까운 쪽, 없으면 가장 빈 면)으로 감. 상자 자체 칸(사각형 + side_box_margin)은 뺌.
+      # 상자 크기: 본 면 폭 x (옆면을 봤으면 그 폭, 아니면 side_box_depth, 0 이면 정사각형)
+      side_check: true
+      side_costmap: /global_costmap/costmap
+      side_clearance: 0.2                # m. 제자리 회전(외곽 반지름 0.44 m vs 옆 0.23 m) 에 필요한 정도
+      side_box_depth: 0.0                # m
+      side_box_margin: 0.1               # m
+      side_footprint: [-0.37, 0.31, -0.23, 0.23]   # base_footprint xmin, xmax, ymin, ymax (nav2.yaml footprint 과 같게)
       detector: /victim_detector
       far_camera: wrist                  # 둘러볼 때
       near_camera: head                  # 앞에 서서 다시 볼 때 (팔 접은 뒤라 헤드)

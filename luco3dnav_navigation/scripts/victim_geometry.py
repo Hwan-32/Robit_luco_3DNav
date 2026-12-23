@@ -156,3 +156,69 @@ def cluster(dets, radius=0.5):
                     'face_c': face_c, 'members': m})
     out.sort(key=lambda g: (g['hits'], g['score']), reverse=True)
     return out
+
+
+def box_from_group(group, depth=0.0):
+    """묶음(cluster) -> 상자 윗면 사각형 {'c': 중심, 'n': 본 면 법선, 'half': (면 쪽 반폭, 법선 쪽 반깊이)} 또는 None.
+    면 폭 = 본 면 폭 중앙값, 깊이 = 수직인 면을 봤으면 그 폭, 아니면 depth (0 이면 정사각형으로 봄)"""
+    n, c = group.get('normal'), group.get('face_c')
+    if n is None or c is None:
+        return None
+    n = np.asarray(n, dtype=float)
+    faces = [d['face'] for d in group['members'] if d.get('face')]
+    para = [f['width'] for f in faces if abs(np.asarray(f['n']) @ n) > 0.9]
+    perp = [f['width'] for f in faces if abs(np.asarray(f['n']) @ n) < 0.4]
+    w = float(np.median(para)) if para else 0.3
+    d = float(np.median(perp)) if perp else (depth if depth > 0.0 else w)
+    return {'c': np.asarray(c, dtype=float) - n * d / 2, 'n': n, 'half': (w / 2, d / 2)}
+
+
+def box_faces(box):
+    """상자 네 면 [(면 가운데, 바깥 법선)], 0 번 = 본 면, 1 = 왼쪽(+90도), 2 = 뒤, 3 = 오른쪽"""
+    n = box['n']
+    t = np.array([-n[1], n[0]])
+    hw, hd = box['half']
+    return [(box['c'] + n * hd, n), (box['c'] + t * hw, t), (box['c'] - n * hd, -n), (box['c'] - t * hw, -t)]
+
+
+def approach_clearance(obst_xy, box, anchor, normal, d_far, d_near, footprint, margin=0.1):
+    """면 앞 접근 길(로봇 중심이 면에서 d_far -> d_near, 정면이 상자)을 로봇 외곽이 쓸고 가는 사각형에서
+    가장 가까운 장애물까지 거리 (m, 장애물 없으면 inf). 상자 자체(사각형 + margin) 안 점은 뺌.
+    footprint = (xmin, xmax, ymin, ymax) base_footprint 기준 (정면 = -x 가 상자 쪽, +x = 법선 쪽)"""
+    p = np.asarray(obst_xy, dtype=float).reshape(-1, 2)
+    if len(p) == 0:
+        return float('inf')
+    bn = box['n']
+    bt = np.array([-bn[1], bn[0]])
+    hw, hd = box['half']
+    rel = p - box['c']
+    inside = (np.abs(rel @ bt) < hw + margin) & (np.abs(rel @ bn) < hd + margin)
+    p = p[~inside]
+    if len(p) == 0:
+        return float('inf')
+    n = np.asarray(normal, dtype=float)
+    n = n / np.linalg.norm(n)
+    t = np.array([-n[1], n[0]])
+    rel = p - np.asarray(anchor, dtype=float)
+    u, v = rel @ n, rel @ t
+    xmin, xmax, ymin, ymax = footprint
+    du = np.maximum.reduce([d_near + xmin - u, np.zeros_like(u), u - (d_far + xmax)])
+    dv = np.maximum.reduce([ymin - v, np.zeros_like(v), v - ymax])
+    return float(np.hypot(du, dv).min())
+
+
+def choose_face(obst_xy, box, d_far, d_near, footprint, clear_ok, margin=0.1, robot_xy=None):
+    """접근할 면 고르기: 본 면(0 번) 앞이 clear_ok 이상 비었으면 그대로. 아니면 clear_ok 이상인 면 중
+    접근 지점이 로봇에서 가까운 면 (robot_xy 없으면 번호 순), 그런 면이 없으면 가장 빈 면 (본 면보다 나을 때만).
+    (번호, [면마다 여유 m]) 반환"""
+    faces = box_faces(box)
+    clear = [approach_clearance(obst_xy, box, a, n, d_far, d_near, footprint, margin) for a, n in faces]
+    if clear[0] >= clear_ok:
+        return 0, clear
+    ok = [k for k in range(len(faces)) if clear[k] >= clear_ok]
+    if ok:
+        if robot_xy is None:
+            return ok[0], clear
+        return min(ok, key=lambda k: np.linalg.norm(faces[k][0] + faces[k][1] * d_far - np.asarray(robot_xy))), clear
+    best = int(np.argmax(clear))
+    return (best if clear[best] > clear[0] else 0), clear
