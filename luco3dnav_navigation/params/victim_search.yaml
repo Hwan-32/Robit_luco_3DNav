@@ -85,6 +85,11 @@ mission:
       look_tries: 3                      # 안 보이면 이만큼 다시 찍어 봄 (한 번에 n_frames 장)
       lost_tries: 2                      # 옮겨진 상자를 다시 쫓아가는 횟수
       moved_dist: 0.35                   # m, 다시 본 접근 지점이 이보다 멀면 정밀 정렬 대신 Nav2 로 다시 감
+      # 직진 도중 확인 (2026-12-23): 면에서 이 거리에 멈춰 상자가 아직 있는지 한 번 더 봄. 0 = 안 함
+      # 헤드 카메라(높이 0.28 m, 45도 아래)는 0.7 m 에선 상자 아래쪽 20~30 % 만, 0.6 m 에선 30~40 % 보임.
+      # 0.5 m 부터는 카메라까지 0.2 m 라 깊이가 안 나옴
+      mid_check_dist: 0.58               # m, 면에서 로봇 중심까지
+      mid_moved_dist: 0.2                # m, 이때 면이 이보다 옮겨져 있으면 다시 접근
       detector: /victim_detector
       far_camera: wrist                  # 둘러볼 때
       near_camera: head                  # 앞에 서서 다시 볼 때 (팔 접은 뒤라 헤드)

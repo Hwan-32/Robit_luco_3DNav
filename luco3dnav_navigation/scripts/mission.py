@@ -170,6 +170,8 @@ VICTIM_DEFAULTS = {
     'look_tries': 3,
     'lost_tries': 2,
     'moved_dist': 0.35,
+    'mid_check_dist': 0.58,
+    'mid_moved_dist': 0.2,
     'detector': '/victim_detector',
     'far_camera': 'wrist',
     'near_camera': 'head',
@@ -682,6 +684,8 @@ class Mission(Node):
         self.look_tries = max(1, int(g('look_tries')))
         self.lost_tries = int(g('lost_tries'))
         self.moved_dist = float(g('moved_dist'))
+        self.mid_check = float(g('mid_check_dist'))
+        self.mid_moved = float(g('mid_moved_dist'))
         self.victim_detector = g('detector')
         self.victim_far_cam = g('far_camera')
         self.victim_near_cam = g('near_camera')
@@ -796,11 +800,11 @@ class Mission(Node):
                 return target, err
         return None, err
 
-    def victim_look(self, anchor):
+    def victim_look(self, anchor, tries=None):
         """상자 앞에서 near_camera 로 상자가 정말 있는지. ('near', 묶음) = 그 자리에 있음, ('moved', 묶음) = 다른 곳에 보임,
         ('gone', None) = 안 보임, ('noimg', 이유) = 카메라/검출기 문제. 한 번 안 보여도 look_tries 번까지 다시 봄"""
         far, seen, why = [], False, ''
-        for k in range(self.look_tries):
+        for k in range(tries or self.look_tries):
             if self.cancelled:
                 break
             if k:
@@ -1211,7 +1215,7 @@ class Mission(Node):
             arr.markers.append(t)
         self.victim_marker_pub.publish(arr)
 
-    def victim_advance(self, buf, anchor, normal):
+    def victim_advance(self, buf, anchor, normal, stop=None):
         """정렬 뒤 상자 쪽(정면 = 카메라 쪽 = base_footprint -x)으로 final_advance 만큼 다가감.
         상자 면에서 로봇 중심까지 final_min_center_dist 보다는 가까이 안 감 (0.25 m 는 상자를 밀었고 0.45 m 는 멂 -> 0.35 m).
         가면서 옆 어긋남(상자 중심선에서 로봇 중심까지)도 고침 (2026-12-21: fine_align 은 위치 5 cm, 돌고 나면 10 cm 까지
@@ -1228,7 +1232,7 @@ class Mission(Node):
         if pose is None:
             return f'TF {self.frame}->{self.base_frame} 없음'
         d0, e0 = where(pose)
-        target = max(d0 - self.final_advance, self.final_min_center)
+        target = max(d0 - self.final_advance, self.final_min_center) if stop is None else stop     # stop: 면까지 이 거리에서 멈춤
         self.get_logger().info(f'상자 쪽 직진: 면까지 {d0:.2f} m -> {target:.2f} m, 옆 어긋남 {e0 * 100:+.0f} cm'
                                + (' (final_min_center_dist 에서 멈춤)' if target > d0 - self.final_advance else ''))
         eff = [0.8, 0.8]
@@ -1421,6 +1425,11 @@ class Mission(Node):
         if err:
             self.cmd(0.0, 0.0)
             return f'{self.SIDE_FAIL} ({watch.why or err})'
+        # 도착하자마자 한 번: 다른 곳에 보이면 정렬할 것 없이 바로 그리로 (안 보이는 건 아직 정면이 아닐 수 있어 무시)
+        kind, seen = self.victim_look(anchor, 1)
+        if kind == 'moved':
+            self.victim_new = seen
+            return f'{self.LOST} (다른 곳에 보임)'
         if self.fine_align(g):
             return '취소됨'
         bad = self.side_misaligned(buf, g)
@@ -1439,6 +1448,10 @@ class Mission(Node):
                     kind, f'{self.victim_near_cam} 카메라로 확인 못 함: {seen}')
                 if kind != 'moved' and self.victim_sure:
                     self.get_logger().warn(f'{why}. 방금 팔 카메라로 같은 자리에서 봤으므로 그 위치로 진행')
+                    break
+                if kind != 'moved' and self.mid_check > 0.0 and self.final_advance > 0.0:
+                    # standoff 0.7 m 에선 상자 아래쪽만 화면에 걸려 놓칠 때가 있음 -> 조금 다가가서 (mid_check_dist) 다시 봄
+                    self.get_logger().warn(f'{why} -> {self.mid_check} m 까지 다가가서 다시 확인')
                     break
                 self.victim_new = seen if kind == 'moved' else None
                 return f'{self.LOST} ({why})'
@@ -1468,11 +1481,48 @@ class Mission(Node):
             if dxy < self.victim_done_xy and dyaw < self.victim_done_yaw:
                 break
         if self.final_advance > 0.0:
-            err = self.victim_advance(buf, anchor, normal)
+            err = self.victim_mid_check(buf, anchor, normal) or self.victim_advance(buf, anchor, normal, self.final_stop)
             if err:
                 return err
         self.status(f"victim aligned ({anchor[0]:.2f}, {anchor[1]:.2f})")
         return None
+
+    def victim_mid_check(self, buf, anchor, normal):
+        """직진 도중 mid_check_dist 에서 멈춰 상자가 아직 그 자리인지 확인. 있으면 None, 없으면 LOST.
+        끝까지 갈 거리(final_stop)는 직진 시작 위치에서 정함 (둘로 나눠 가도 더 들어가지 않게)"""
+        self.final_stop = None
+        pose = self.robot_pose(buf)
+        if pose is None or self.mid_check <= 0.0:
+            return None
+        k = math.hypot(*normal)
+        d0 = ((pose[0] - anchor[0]) * normal[0] + (pose[1] - anchor[1]) * normal[1]) / k
+        self.final_stop = max(d0 - self.final_advance, self.final_min_center)
+        if not self.final_stop < self.mid_check:
+            return None
+        if d0 > self.mid_check + 0.03:
+            err = self.victim_advance(buf, anchor, normal, self.mid_check)
+            if err:
+                return err
+        self.status('victim checking 상자가 아직 있는지')
+        kind, seen = self.victim_look(anchor)
+        if self.cancelled:
+            return '취소됨'
+        if kind == 'near':
+            c = seen['face_c'] if seen['face_c'] is not None else seen['xy']
+            far = math.dist(c, anchor) if seen['face_c'] is not None else 0.0
+            if far <= self.mid_moved:
+                self.get_logger().info(f'직진 중 확인: 상자 그대로 있음 ({far * 100:.0f} cm 차이)')
+                return None
+            self.victim_new = seen
+            return f'{self.LOST} (직진 중 {far * 100:.0f} cm 옮겨짐)'
+        if kind == 'moved':
+            self.victim_new = seen
+            return f'{self.LOST} (직진 중 다른 곳에 보임)'
+        why = f'{self.look_tries}번 봐도 없음' if kind == 'gone' else f'확인 못 함: {seen}'
+        if self.victim_sure:
+            self.get_logger().warn(f'직진 중 {why}. 방금 팔 카메라로 같은 자리에서 봤으므로 그대로 진행')
+            return None
+        return f'{self.LOST} (직진 중 {self.victim_near_cam} 카메라로 {why})'
 
     def goto_loop(self):
         """GOTO: 목표를 기다렸다가 이동. 이동 중 새 목표가 오면 바꿈. 성공하면 None"""
