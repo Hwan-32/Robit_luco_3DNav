@@ -253,3 +253,52 @@ def footprint_clearance(obst_xy, pose, footprint):
     du = np.maximum.reduce([xmin - b[:, 0], np.zeros(len(b)), b[:, 0] - xmax])
     dv = np.maximum.reduce([ymin - b[:, 1], np.zeros(len(b)), b[:, 1] - ymax])
     return float(np.hypot(du, dv).min())
+
+
+def strip_box(obst_xy, box, margin=0.1, slack=0.25, gap=0.08):
+    """장애물 점에서 상자 자신을 뺌. 멀리서 잰 상자 위치는 20 cm 쯤 어긋날 수 있어 사각형 + margin 만으로는
+    상자 자신이 장애물로 남아 네 면이 다 막힌 것으로 나옴 (2026-12-23). 추정 사각형 + margin 에 걸친 덩어리
+    (gap 안으로 이어진 점들)가 상자만 한 크기 (변 + slack 이하) 면 덩어리째 상자로 봄. 더 크면 (벽, 테이블에 붙음) 사각형 안만"""
+    p = np.asarray(obst_xy, dtype=float).reshape(-1, 2)
+    if len(p) == 0:
+        return p
+    n = box['n']
+    rel = p - box['c']
+    a, b = np.abs(rel @ np.array([-n[1], n[0]])), np.abs(rel @ n)
+    hw, hd = box['half']
+    inside = (a < hw + margin) & (b < hd + margin)
+    drop = inside.copy()
+    todo = list(np.nonzero(inside)[0])
+    seen = np.zeros(len(p), dtype=bool)
+    limit = 2 * max(hw, hd) + slack
+    while todo:
+        i = todo.pop()
+        if seen[i]:
+            continue
+        blob, stack = [], [i]
+        seen[i] = True
+        while stack:
+            j = stack.pop()
+            blob.append(j)
+            near = np.nonzero(~seen & (np.abs(p - p[j]).max(axis=1) < gap))[0]
+            seen[near] = True
+            stack.extend(near)
+        q = p[blob]
+        if np.linalg.norm(q.max(axis=0) - q.min(axis=0)) <= limit * 1.3:
+            drop[blob] = True
+    return p[~drop]
+
+
+def approach_blocker(obst_xy, anchor, normal, d_far, d_near, footprint):
+    """접근 길에서 가장 가까운 장애물 점 (로그용) 또는 None"""
+    p = np.asarray(obst_xy, dtype=float).reshape(-1, 2)
+    if len(p) == 0:
+        return None
+    n = np.asarray(normal, dtype=float) / np.linalg.norm(normal)
+    t = np.array([-n[1], n[0]])
+    rel = p - np.asarray(anchor, dtype=float)
+    u, v = rel @ n, rel @ t
+    xmin, xmax, ymin, ymax = footprint
+    du = np.maximum.reduce([d_near + xmin - u, np.zeros_like(u), u - (d_far + xmax)])
+    dv = np.maximum.reduce([ymin - v, np.zeros_like(v), v - ymax])
+    return p[int(np.argmin(np.hypot(du, dv)))]

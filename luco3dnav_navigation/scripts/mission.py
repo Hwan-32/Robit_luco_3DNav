@@ -165,7 +165,8 @@ VICTIM_DEFAULTS = {
     'side_near_timeout': 20.0,
     'side_align_xy': 0.15,
     'side_align_yaw_deg': 10.0,
-    'rescan_tries': 1,
+    'side_wait': 12.0,
+    'rescan_tries': 2,
     'rescan_clearance': 0.3,
     'look_tries': 3,
     'lost_tries': 2,
@@ -679,6 +680,7 @@ class Mission(Node):
         self.side_near_timeout = float(g('side_near_timeout'))
         self.side_align_xy = float(g('side_align_xy'))
         self.side_align_yaw = math.radians(float(g('side_align_yaw_deg')))
+        self.side_wait = float(g('side_wait'))
         self.rescan_tries = int(g('rescan_tries'))
         self.rescan_clearance = float(g('rescan_clearance'))
         self.look_tries = max(1, int(g('look_tries')))
@@ -748,6 +750,7 @@ class Mission(Node):
                 if lost >= self.lost_tries:
                     return err
                 lost += 1
+                sides = 0               # 새 위치에서는 면 바꾸기도 처음부터
                 if self.victim_new is not None:
                     target, self.victim_sure = self.victim_new, False
                     self.get_logger().warn(f'{err} -> 새로 보인 곳으로 ({lost}/{self.lost_tries})')
@@ -1318,27 +1321,50 @@ class Mission(Node):
     def victim_pick_side(self, box, buf, tried):
         """접근할 면 번호 (box_faces) 또는 None (더 가 볼 면 없음). 2026-12-23 사용자.
         global costmap 치명 칸과 접근 길(standoff -> final_min_center_dist 까지 로봇 외곽이 쓸고 가는 사각형) 사이 여유로 판단.
-        처음: 본 면이 좁으면 빈 면 (choose_face). 실패한 뒤 (tried): 그때의 costmap 으로 다시 재서 남은 면 중에서 (next_face)"""
+        처음: 본 면이 좁으면 빈 면 (choose_face). 실패한 뒤 (tried): 그때의 costmap 으로 다시 재서 남은 면 중에서 (next_face).
+        다 막혀 보이면 바로 포기하지 않고 side_wait 초까지 다시 잼 (상자를 옮긴 사람, 지나간 로봇 자국은 STVL 8 초 뒤 사라짐).
+        그래도 막혔으면: 처음이면 그나마 나은 면으로 가 보고, 실패한 뒤면 None"""
         import numpy as np
         faces = vg.box_faces(box)
-        obst = self.costmap_obstacles()
-        pose = self.robot_pose(buf)
-        xy = None if pose is None else pose[:2]
-        if obst is None:
-            self.get_logger().warn(f'{self.side_costmap} 안 옴 -> 주변 장애물 확인 안 함')
-            return vg.next_face(None, faces, tried, 0.0, 0.0, self.victim_standoff, xy) if tried else 0
-        # 상자 근처만 (접근 길 + 여유)
-        reach = max(box['half']) + self.victim_standoff + 1.0
-        obst = obst[np.linalg.norm(obst - box['c'], axis=1) < reach]
-        k, clear = vg.choose_face(obst, box, self.victim_standoff, self.final_min_center, self.side_footprint,
-                                  self.side_clearance, self.side_box_margin, xy)
-        if tried:
-            k = vg.next_face(clear, faces, tried, self.side_clearance, self.side_min_clearance, self.victim_standoff, xy)
-        desc = ', '.join(f"{self.SIDE_NAMES[i]} {'열림' if math.isinf(c) else f'{c:.2f} m'}"
-                         + (' (실패함)' if i in tried else '') for i, c in enumerate(clear))
+        end = time.time() + self.side_wait
+        waited = False
+        while True:
+            obst = self.costmap_obstacles()
+            if self.cancelled:
+                return None
+            pose = self.robot_pose(buf)
+            xy = None if pose is None else pose[:2]
+            if obst is None:
+                self.get_logger().warn(f'{self.side_costmap} 안 옴 -> 주변 장애물 확인 안 함')
+                return vg.next_face(None, faces, tried, 0.0, 0.0, self.victim_standoff, xy) if tried else 0
+            # 상자 근처만 (접근 길 + 여유), 상자 자신은 뺌
+            reach = max(box['half']) + self.victim_standoff + 1.0
+            obst = vg.strip_box(obst[np.linalg.norm(obst - box['c'], axis=1) < reach], box, self.side_box_margin)
+            k, clear = vg.choose_face(obst, box, self.victim_standoff, self.final_min_center, self.side_footprint,
+                                      self.side_clearance, self.side_box_margin, xy)
+            nk = vg.next_face(clear, faces, tried, self.side_clearance, self.side_min_clearance,
+                              self.victim_standoff, xy)
+            if tried:
+                k = nk
+            if nk is not None or time.time() >= end:
+                break
+            if not waited:
+                waited = True
+                self.get_logger().warn(f'네 면이 다 막혀 보임 -> {self.side_wait:.0f}초까지 기다리며 다시 봄')
+                self.status('victim waiting 상자 주변이 비기를')
+            time.sleep(1.0)
+
+        def show(i, c):
+            if math.isinf(c):
+                t = '열림'
+            else:
+                q = vg.approach_blocker(obst, *faces[i], self.victim_standoff, self.final_min_center, self.side_footprint)
+                t = f'{c:.2f} m' + (f' (장애물 {q[0]:.2f}, {q[1]:.2f})' if c < self.side_clearance else '')
+            return f'{self.SIDE_NAMES[i]} {t}' + (' (실패함)' if i in tried else '')
         hw, hd = box['half']
-        self.get_logger().info(f'접근 면 여유 (상자 {2 * hw:.2f} x {2 * hd:.2f} m, 기준 {self.side_clearance} m): {desc}'
-                               f" -> {'갈 만한 면 없음' if k is None else self.SIDE_NAMES[k]}")
+        self.get_logger().info(f'접근 면 여유 (상자 {2 * hw:.2f} x {2 * hd:.2f} m, 기준 {self.side_clearance} m): '
+                               + ', '.join(show(i, c) for i, c in enumerate(clear))
+                               + f" -> {'갈 만한 면 없음' if k is None else self.SIDE_NAMES[k]}")
         return k
 
     def victim_goal(self, anchor, normal):
