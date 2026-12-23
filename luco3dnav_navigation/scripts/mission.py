@@ -1161,8 +1161,9 @@ class Mission(Node):
                                    f'방향 오차 {math.degrees(wrap(face_yaw - pose[2])):+.1f}도')
         return None
 
-    def costmap_obstacles(self, timeout=3.0):
-        """side_costmap (OccupancyGrid) 의 치명 칸(100) 가운데 map 좌표 (N, 2) 또는 None (안 옴)"""
+    def costmap_obstacles(self, timeout=8.0):
+        """side_costmap (OccupancyGrid) 의 치명 칸(100) 가운데 map 좌표 (N, 2) 또는 None (안 옴).
+        받는 즉시 넘어감. 2026-12-23: 3 초 안에 못 받아 면 고르기를 건너뛴 적이 있어 8 초로"""
         import numpy as np
         from nav_msgs.msg import OccupancyGrid
         got = []
