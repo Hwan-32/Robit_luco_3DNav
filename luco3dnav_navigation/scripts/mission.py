@@ -52,6 +52,7 @@
       sweep:=false 거나 box_detector_node 가 없으면 예전처럼 scan_joint1_deg 마다 멈춰 찍기
    -> 팔 내리고 inactive -> 상자 정면 앞 standoff 로 Nav2 + fine_align -> 헤드 카메라로 다시 보고 정렬.
    본 면 앞이 global costmap 장애물로 좁으면 상자의 다른 면(옆/뒤) 중 빈 쪽으로 감 (victim.side_*, 2026-12-23).
+   상자 앞에서 헤드 카메라로 상자를 다시 봐야 성공. 없으면(옮겨짐) 새로 보인 곳으로 가거나 팔을 다시 들어 찾음 (victim.lost_*).
    한 면에서 막히거나 오래 걸리면 다른 면으로, 면을 다 해 봐도 안 되면 팔을 다시 들어 위치를 새로 재고 한 번 더 (victim.rescan_*).
    상태 victim origin -> victim arm up -> victim scanning .. -> victim found ..
      -> victim approaching .. -> victim aligned .. -> succeeded
@@ -166,6 +167,9 @@ VICTIM_DEFAULTS = {
     'side_align_yaw_deg': 10.0,
     'rescan_tries': 1,
     'rescan_clearance': 0.3,
+    'look_tries': 3,
+    'lost_tries': 2,
+    'moved_dist': 0.35,
     'detector': '/victim_detector',
     'far_camera': 'wrist',
     'near_camera': 'head',
@@ -675,6 +679,9 @@ class Mission(Node):
         self.side_align_yaw = math.radians(float(g('side_align_yaw_deg')))
         self.rescan_tries = int(g('rescan_tries'))
         self.rescan_clearance = float(g('rescan_clearance'))
+        self.look_tries = max(1, int(g('look_tries')))
+        self.lost_tries = int(g('lost_tries'))
+        self.moved_dist = float(g('moved_dist'))
         self.victim_detector = g('detector')
         self.victim_far_cam = g('far_camera')
         self.victim_near_cam = g('near_camera')
@@ -713,7 +720,7 @@ class Mission(Node):
                 return err
             target, err = self.victim_scan()
             if target is not None:
-                return self.victim_reach(target, o, i)
+                return self.victim_reach(target, i)
             if self.cancelled or not err.startswith('victim box 못 찾음'):
                 return err
             missed.append(f'{i}번 {err}')
@@ -721,20 +728,45 @@ class Mission(Node):
                 self.get_logger().warn(f'{i}번 곳에서 {err} -> {i + 1}번 곳으로')
         return ' / '.join(missed)
 
-    def victim_reach(self, target, o, idx):
-        """상자 앞까지. 면을 바꿔 가며 해도 안 되면 (SIDE_FAIL) 팔을 다시 들어 위치를 새로 재고 처음부터 (rescan_tries 번)"""
-        for k in range(self.rescan_tries + 1):
+    def victim_reach(self, target, idx):
+        """상자 앞까지. 두 가지 경우 상자 위치를 새로 잡고 다시 감:
+        SIDE_FAIL (면을 바꿔 가며 해도 안 됨): 팔을 다시 들어 새로 잼 (rescan_tries 번)
+        LOST (앞에 갔는데 상자가 없음 = 재고 나서 옮겨짐): 헤드 카메라에 다른 곳에서 보였으면 그리로,
+        아니면 팔을 다시 들어 찾음 (lost_tries 번). 끝내 못 보면 실패 (2026-12-23 사용자: 없는데 완료로 넘어갔음)"""
+        sides = lost = 0
+        self.victim_sure = False        # 팔을 다시 들어 같은 자리에서 봤음 -> 헤드에 안 보여도 믿음
+        while True:
+            self.victim_new = None
             err = self.victim_approach(target)
-            if err is None or self.cancelled or not err.startswith(self.SIDE_FAIL) or k >= self.rescan_tries:
+            if err is None or self.cancelled:
                 return err
-            self.get_logger().warn(f'{err} -> 상자 위치 다시 재기 ({k + 1}/{self.rescan_tries})')
-            target, e = self.victim_rescan(o, idx)
+            if err.startswith(self.LOST):
+                if lost >= self.lost_tries:
+                    return err
+                lost += 1
+                if self.victim_new is not None:
+                    target, self.victim_sure = self.victim_new, False
+                    self.get_logger().warn(f'{err} -> 새로 보인 곳으로 ({lost}/{self.lost_tries})')
+                    self.status(f"victim moved ({target['xy'][0]:.2f}, {target['xy'][1]:.2f})")
+                    continue
+                n = f'{lost}/{self.lost_tries}'
+            elif err.startswith(self.SIDE_FAIL):
+                if sides >= self.rescan_tries:
+                    return err
+                sides += 1
+                n = f'{sides}/{self.rescan_tries}'
+            else:
+                return err
+            self.get_logger().warn(f'{err} -> 상자 위치 다시 재기 ({n})')
+            old = target
+            target, e = self.victim_rescan(idx)
             if target is None:
                 return e if self.cancelled else f'{err}, 다시 찾기 실패 ({e})'
+            self.victim_sure = math.dist(target['xy'], old['xy']) < 0.3
 
-    def victim_rescan(self, o, idx):
+    def victim_rescan(self, idx):
         """그 자리에서 팔을 들어 다시 찾기. 주변이 좁으면 (외곽에서 rescan_clearance 안에 장애물, 테이블 등에 팔이 닿을 수 있음)
-        또는 그 자리에서 못 찾으면 둘러볼 곳으로 돌아가서. (상자 묶음, 실패 이유)"""
+        또는 그 자리에서 못 찾으면 둘러볼 곳들로 (idx 번부터 차례로). (상자 묶음, 실패 이유)"""
         from tf2_ros import Buffer, TransformListener
         buf = Buffer()
         listener = TransformListener(buf, self, spin_thread=False)
@@ -754,10 +786,38 @@ class Mission(Node):
         else:
             self.get_logger().warn('주변 여유 ' + ('모름' if room is None else f'{room:.2f} m')
                                    + f' (기준 {self.rescan_clearance} m) -> 팔을 들지 않고 둘러볼 곳으로 돌아감')
-        err = self.victim_go_origin(o, idx)
-        if err:
-            return None, err
-        return self.victim_scan()
+        n = len(self.victim_origins)
+        for i in [(idx - 1 + k) % n for k in range(n)]:
+            err = self.victim_go_origin(self.victim_origins[i], i + 1)
+            if err:
+                return None, err
+            target, err = self.victim_scan()
+            if target is not None or self.cancelled or not err.startswith('victim box 못 찾음'):
+                return target, err
+        return None, err
+
+    def victim_look(self, anchor):
+        """상자 앞에서 near_camera 로 상자가 정말 있는지. ('near', 묶음) = 그 자리에 있음, ('moved', 묶음) = 다른 곳에 보임,
+        ('gone', None) = 안 보임, ('noimg', 이유) = 카메라/검출기 문제. 한 번 안 보여도 look_tries 번까지 다시 봄"""
+        far, seen, why = [], False, ''
+        for k in range(self.look_tries):
+            if self.cancelled:
+                break
+            if k:
+                time.sleep(0.5)
+            r, err = self.detect(self.victim_near_cam)
+            if err:
+                why = err
+                continue
+            seen = True
+            near = [d for d in r['dets'] if math.dist(d['xy'], anchor) < self.victim_refine_radius]
+            if near:
+                return 'near', vg.cluster(near)[0]
+            far += [d for d in r['dets'] if d['range'] <= self.victim_max_range]
+        groups = vg.cluster(far)
+        if groups and groups[0]['hits'] >= self.victim_min_hits:
+            return 'moved', groups[0]
+        return ('gone', None) if seen else ('noimg', why)
 
     def victim_go_origin(self, o, idx=1):
         """둘러볼 곳으로. 장애물로 정확히 못 가도 origin_near_radius 안에서 origin_near_timeout 초 넘게 헤매거나
@@ -1249,6 +1309,7 @@ class Mission(Node):
 
     SIDE_NAMES = ['본 면', '왼쪽 면', '뒷면', '오른쪽 면']
     SIDE_FAIL = 'victim box 앞 이동 실패'        # 이 말로 시작하면 다시 찾기 대상 (victim_reach)
+    LOST = 'victim box 가 그 자리에 없음'
 
     def victim_pick_side(self, box, buf, tried):
         """접근할 면 번호 (box_faces) 또는 None (더 가 볼 면 없음). 2026-12-23 사용자.
@@ -1365,20 +1426,36 @@ class Mission(Node):
         bad = self.side_misaligned(buf, g)
         if bad:
             return f'{self.SIDE_FAIL} ({bad})'
-        # 가까이서 near_camera 로 다시 보고 정면 맞추기
-        for k in range(self.victim_refine):
-            r, err = self.detect(self.victim_near_cam)
-            if err:
-                self.get_logger().warn(f'가까이서 다시 보기 실패 ({err}) -> 먼 추정으로 끝')
+        # 가까이서 near_camera 로 다시 보고 정면 맞추기. 첫 번째는 상자가 정말 있는지 확인도 겸함
+        for k in range(max(1, self.victim_refine)):
+            kind, seen = self.victim_look(anchor)
+            if self.cancelled:
+                return '취소됨'
+            if kind != 'near':
+                if k:                   # 한 번 봤으니 있는 건 확실함
+                    self.get_logger().warn(f'{self.victim_near_cam} 카메라로 다시 못 봄 -> 앞서 본 위치로 끝')
+                    break
+                why = {'moved': '다른 곳에 보임', 'gone': f'{self.victim_near_cam} 카메라로 {self.look_tries}번 봐도 없음'}.get(
+                    kind, f'{self.victim_near_cam} 카메라로 확인 못 함: {seen}')
+                if kind != 'moved' and self.victim_sure:
+                    self.get_logger().warn(f'{why}. 방금 팔 카메라로 같은 자리에서 봤으므로 그 위치로 진행')
+                    break
+                self.victim_new = seen if kind == 'moved' else None
+                return f'{self.LOST} ({why})'
+            if seen['normal'] is None:
+                if math.dist(seen['xy'], anchor) > self.moved_dist:
+                    self.victim_new = seen
+                    return f"{self.LOST} ({math.dist(seen['xy'], anchor) * 100:.0f} cm 옮겨짐)"
+                self.get_logger().warn(f'{self.victim_near_cam} 카메라에 상자는 있는데 면이 안 보임 -> 먼 추정으로 끝')
                 break
-            near = [d for d in r['dets'] if math.dist(d['xy'], anchor) < self.victim_refine_radius]
-            groups = vg.cluster(near)
-            if not groups or groups[0]['normal'] is None:
-                self.get_logger().warn(f'{self.victim_near_cam} 카메라에 상자 면이 안 보임 -> 먼 추정으로 끝')
+            if self.victim_refine < 1:
                 break
-            anchor, normal = groups[0]['face_c'], groups[0]['normal']
+            anchor, normal = seen['face_c'], seen['normal']
             g2 = self.victim_goal(anchor, normal)
             dxy = math.hypot(g2['x'] - g['x'], g2['y'] - g['y'])
+            if dxy > self.moved_dist:   # 정밀 정렬(장애물 안 봄)로 가기엔 멂 -> Nav2 로 다시
+                self.victim_new = seen
+                return f'{self.LOST} (접근 지점이 {dxy * 100:.0f} cm 바뀜)'
             dyaw = abs(wrap(g2['yaw'] - g['yaw']))
             self.get_logger().info(f'다시 본 정면: 목표 {dxy * 100:.0f} cm, {math.degrees(dyaw):.1f}도 바뀜')
             g = g2

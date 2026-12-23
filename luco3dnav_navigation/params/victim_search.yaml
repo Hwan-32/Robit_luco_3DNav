@@ -80,6 +80,11 @@ mission:
       # 면을 다 해 봐도 안 되면 팔을 다시 들어 상자 위치를 새로 재고 처음부터
       rescan_tries: 1                    # 0 = 안 함
       rescan_clearance: 0.3              # m, 로봇 외곽 주변이 이보다 좁으면 팔을 안 들고 둘러볼 곳으로 돌아가서 잼
+      # 상자를 재고 나서 옮긴 경우 (2026-12-23 사용자: 상자가 없는데 접근 완료로 넘어가 팔 단계가 시작됨)
+      # 상자 앞에서 near_camera 로 봐야만 성공. 안 보이면 팔을 다시 들어 찾고, 끝내 없으면 실패
+      look_tries: 3                      # 안 보이면 이만큼 다시 찍어 봄 (한 번에 n_frames 장)
+      lost_tries: 2                      # 옮겨진 상자를 다시 쫓아가는 횟수
+      moved_dist: 0.35                   # m, 다시 본 접근 지점이 이보다 멀면 정밀 정렬 대신 Nav2 로 다시 감
       detector: /victim_detector
       far_camera: wrist                  # 둘러볼 때
       near_camera: head                  # 앞에 서서 다시 볼 때 (팔 접은 뒤라 헤드)
