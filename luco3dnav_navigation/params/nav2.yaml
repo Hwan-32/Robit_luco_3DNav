@@ -210,7 +210,7 @@ global_costmap:
           marking: true
           clearing: false
           obstacle_range: 4.0
-          min_obstacle_height: 0.15       # 2026-12-19: 0.05 -> 0.15 되돌림. 낮은 잡동사니가 물체에 붙어 통로가 막혀 전역 경로 실패 (로컬은 0.05)
+          min_obstacle_height: 0.05       # 2026-12-23 사용자: 0.15 -> 0.05 (로컬과 같게). 2026-12-19 에는 낮은 잡동사니로 통로가 막혀 전역 경로가 실패해 0.15 로 되돌렸었음 -> 또 막히면 올릴 것
           max_obstacle_height: 0.7        # 2026-12-18 사용자: 0.8 -> 0.6 -> 0.7 (로컬/collision_monitor 와 같게)
           expected_update_rate: 0.0
           observation_persistence: 0.0   # 2026-12-19: 1.0 -> 0 되돌림. 1 s 스캔을 다 찍으면 위치 흔들림으로 물체가 번져 2.8 배 두꺼워짐 -> 좁은 통로 막힘
@@ -336,7 +336,7 @@ collision_monitor:
     lidar:
       type: "pointcloud"
       topic: /fastlio2/body_cloud_nav     # body_filter: 로봇 몸체(외곽) 상자 안 점 제거
-      min_height: 0.15
+      min_height: 0.05                    # 2026-12-23 사용자: 0.15 -> 0.05 (costmap 과 같게). 바닥 노이즈로 자꾸 서면 올릴 것
       max_height: 0.7                     # 2026-12-18 사용자: 0.8 -> 0.6 -> 0.7 (costmap 과 같게)
       enabled: true
 
