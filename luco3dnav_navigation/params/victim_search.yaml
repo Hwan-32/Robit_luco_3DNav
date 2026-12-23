@@ -75,7 +75,7 @@ mission:
       side_near_radius: 1.0              # m, 접근 지점에서 이 안에 들어온 뒤
       side_near_timeout: 20.0            # s, 이만큼 넘게 못 맞추면 포기 (잘 될 때는 4 ~ 7 초)
       side_min_clearance: 0.05           # m, 바꿔 갈 면은 여유가 적어도 이만큼
-      # 네 면이 다 막혀 보일 때 다시 재며 기다리는 시간. STVL 기억(voxel_decay 8 s)보다 길게:
+      # 네 면이 다 막혀 보일 때 다시 재며 기다리는 시간. STVL 기억(voxel_decay 5 s)보다 길게:
       # 상자를 옮긴 사람이나 지나간 로봇의 자국이 사라지면 바로 진행
       side_wait: 12.0                    # s
       side_align_xy: 0.15                # m, 정밀 정렬 뒤에도 이보다 벗어나 있으면 이 면은 실패
@@ -93,6 +93,13 @@ mission:
       # 0.5 m 부터는 카메라까지 0.2 m 라 깊이가 안 나옴
       mid_check_dist: 0.58               # m, 면에서 로봇 중심까지
       mid_moved_dist: 0.2                # m, 이때 면이 이보다 옮겨져 있으면 다시 접근
+      # 라이다로 상자 자리가 비었는지 감시 (2026-12-23 사용자): 찾은 직후 그 자리에 뭔가 보였으면, 접근하는 내내 봄.
+      # 상자가 있었으면 맞았을 빔이 lidar_gone_time 초 동안 계속 뚫고 지나가면 옮겨진 것 -> 멈추고 다시 찾음.
+      # 라이다는 상자인지 구분 못 하므로 '있음' 확인은 카메라로만. 45 cm 안에서 조금 옮긴 것은 헤드 카메라가 잡음
+      lidar_topic: /fastlio2/body_cloud  # "" = 안 씀
+      lidar_height: 0.368                # m, 바닥에서 (URDF base_height 0.0613 + laser_z 0.3064)
+      lidar_x: 0.170                     # m, base_footprint 에서 앞으로
+      lidar_gone_time: 1.5               # s
       detector: /victim_detector
       far_camera: wrist                  # 둘러볼 때
       near_camera: head                  # 앞에 서서 다시 볼 때 (팔 접은 뒤라 헤드)

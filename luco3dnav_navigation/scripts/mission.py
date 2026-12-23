@@ -72,6 +72,7 @@ import threading
 import time
 
 import rclpy
+import rclpy.duration
 import yaml
 from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_share_directory
@@ -87,7 +88,7 @@ from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
@@ -173,6 +174,10 @@ VICTIM_DEFAULTS = {
     'moved_dist': 0.35,
     'mid_check_dist': 0.58,
     'mid_moved_dist': 0.2,
+    'lidar_topic': '/fastlio2/body_cloud',
+    'lidar_height': 0.368,
+    'lidar_x': 0.170,
+    'lidar_gone_time': 1.5,
     'detector': '/victim_detector',
     'far_camera': 'wrist',
     'near_camera': 'head',
@@ -688,6 +693,10 @@ class Mission(Node):
         self.moved_dist = float(g('moved_dist'))
         self.mid_check = float(g('mid_check_dist'))
         self.mid_moved = float(g('mid_moved_dist'))
+        self.lidar_topic = g('lidar_topic')
+        self.lidar_h = float(g('lidar_height'))
+        self.lidar_x = float(g('lidar_x'))
+        self.lidar_gone_time = float(g('lidar_gone_time'))
         self.victim_detector = g('detector')
         self.victim_far_cam = g('far_camera')
         self.victim_near_cam = g('near_camera')
@@ -705,6 +714,7 @@ class Mission(Node):
 
     def victim(self):
         self.load_victim()
+        self.lidar_seen, self.victim_xy = False, (0.0, 0.0)
         self.get_logger().info('VICTIM 설정: ' + self.victim_summary())
         if self.arm is None or self.arm._action_name != self.arm_action:
             self.arm = ActionClient(self, FollowJointTrajectory, self.arm_action, callback_group=self.cb)
@@ -743,6 +753,7 @@ class Mission(Node):
         self.victim_sure = False        # 팔을 다시 들어 같은 자리에서 봤음 -> 헤드에 안 보여도 믿음
         while True:
             self.victim_new = None
+            self.victim_xy = target['xy']
             err = self.victim_approach(target)
             if err is None or self.cancelled:
                 return err
@@ -753,6 +764,7 @@ class Mission(Node):
                 sides = 0               # 새 위치에서는 면 바꾸기도 처음부터
                 if self.victim_new is not None:
                     target, self.victim_sure = self.victim_new, False
+                    self.lidar_seen = True      # 헤드 카메라로 방금 봄
                     self.get_logger().warn(f'{err} -> 새로 보인 곳으로 ({lost}/{self.lost_tries})')
                     self.status(f"victim moved ({target['xy'][0]:.2f}, {target['xy'][1]:.2f})")
                     continue
@@ -802,6 +814,63 @@ class Mission(Node):
             if target is not None or self.cancelled or not err.startswith('victim box 못 찾음'):
                 return target, err
         return None, err
+
+    class LidarWatch:
+        """상자 자리가 비었는지 라이다로 계속 봄 (이동 중에도. 헤드 카메라는 상자 앞 1 m 안에서만 보임).
+        lidar_gone_time 초 동안 계속 'empty' 면 gone = True. 라이다는 상자인지 구분 못 하므로 '있음' 의 근거로는 안 씀"""
+
+        def __init__(self, node, buf, xy):
+            from sensor_msgs.msg import PointCloud2
+            self.n, self.buf, self.xy, self.recent = node, buf, xy, []
+            self.state, self.count, self.gone, self.since, self.last = 'unknown', 0, False, None, 0.0
+            self.sub = node.create_subscription(PointCloud2, node.lidar_topic, self.on_cloud,
+                                                qos_profile_sensor_data, callback_group=node.cb) if node.lidar_topic else None
+
+        def on_cloud(self, m):
+            now = time.time()
+            if now - self.last < 0.2:           # 5 Hz 면 충분
+                return
+            self.last = now
+            try:                                # 스캔 시각의 자세로 (도는 중에 밀리지 않게). 없으면 이 장은 버림
+                t = self.buf.lookup_transform(self.n.frame, m.header.frame_id, rclpy.time.Time.from_msg(m.header.stamp),
+                                              timeout=rclpy.duration.Duration(seconds=0.1))
+            except Exception:
+                return
+            from sensor_msgs_py import point_cloud2 as pc2
+            p = pc2.read_points_numpy(m, field_names=('x', 'y', 'z'))
+            q, tr = t.transform.rotation, t.transform.translation
+            yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+            self.feed(p, (tr.x, tr.y, yaw), now)
+
+        def feed(self, p, pose, now):
+            import numpy as np
+            c, s = math.cos(pose[2]), math.sin(pose[2])
+            xy = p[:, :2] @ np.array([[c, s], [-s, c]]) + np.array(pose[:2])
+            lidar = (pose[0] + c * self.n.lidar_x, pose[1] + s * self.n.lidar_x)
+            self.recent = [r for r in self.recent if now - r[0] < 1.0]      # 먼 상자는 한 장에 점이 몇 개뿐 -> 1 초 치를 모음
+            self.recent.append((now, vg.lidar_box_counts(xy, p[:, 2], lidar, self.n.lidar_h, self.xy)))
+            self.state = vg.lidar_box_state([r[1] for r in self.recent])
+            self.count += 1
+            if self.state != 'empty':
+                self.since = None
+            else:
+                self.since = self.since or now
+                self.gone = self.gone or now - self.since >= self.n.lidar_gone_time
+
+        def settle(self, timeout):
+            """멈춰 있을 때 timeout 초까지 보고 마지막 상태. 비었으면 gone 이 될 때까지"""
+            self.recent, self.count, self.since = [], 0, None       # 지금부터 본 것만 (움직이던 때 것이 섞이지 않게)
+            end = time.time() + timeout
+            while time.time() < end and not self.gone and not self.n.cancelled:
+                if self.count >= 3 and self.state == 'here':
+                    break
+                time.sleep(0.1)
+            return 'gone' if self.gone else self.state
+
+        def close(self):
+            if self.sub is not None:
+                self.n.destroy_subscription(self.sub)
+                self.sub = None
 
     def victim_look(self, anchor, tries=None):
         """상자 앞에서 near_camera 로 상자가 정말 있는지. ('near', 묶음) = 그 자리에 있음, ('moved', 묶음) = 다른 곳에 보임,
@@ -1162,6 +1231,14 @@ class Mission(Node):
             self.status(f"victim found ({best['xy'][0]:.2f}, {best['xy'][1]:.2f}) {best['hits']}번")
             self.publish_victim(best['face_c'] if best['face_c'] is not None else best['xy'], best['normal'],
                                 ns_text=f"victim {best['hits']}")
+            w = self.LidarWatch(self, buf, best['xy'])
+            try:
+                st = w.settle(1.5)
+            finally:
+                w.close()
+            self.lidar_seen = st == 'here'
+            self.get_logger().info('라이다로 상자 자리: ' + ('뭔가 있음 -> 이동 중 사라지는지 감시' if self.lidar_seen
+                                                          else f'{st} -> 라이다 감시 안 함'))
             return best, None
         finally:
             listener.unregister()
@@ -1322,7 +1399,7 @@ class Mission(Node):
         """접근할 면 번호 (box_faces) 또는 None (더 가 볼 면 없음). 2026-12-23 사용자.
         global costmap 치명 칸과 접근 길(standoff -> final_min_center_dist 까지 로봇 외곽이 쓸고 가는 사각형) 사이 여유로 판단.
         처음: 본 면이 좁으면 빈 면 (choose_face). 실패한 뒤 (tried): 그때의 costmap 으로 다시 재서 남은 면 중에서 (next_face).
-        다 막혀 보이면 바로 포기하지 않고 side_wait 초까지 다시 잼 (상자를 옮긴 사람, 지나간 로봇 자국은 STVL 8 초 뒤 사라짐).
+        다 막혀 보이면 바로 포기하지 않고 side_wait 초까지 다시 잼 (상자를 옮긴 사람, 지나간 로봇 자국은 STVL 5 초 뒤 사라짐).
         그래도 막혔으면: 처음이면 그나마 나은 면으로 가 보고, 실패한 뒤면 None"""
         import numpy as np
         faces = vg.box_faces(box)
@@ -1441,13 +1518,28 @@ class Mission(Node):
 
     def victim_try_side(self, buf, anchor, normal):
         """한 면으로 접근 + 정렬 + 직진. 성공 None. 이 면에서 안 되면 SIDE_FAIL 로 시작하는 이유"""
+        if not self.lidar_seen:
+            return self._victim_try_side(buf, anchor, normal, None)
+        w = self.LidarWatch(self, buf, self.victim_xy)
+        try:
+            return self._victim_try_side(buf, anchor, normal, w)
+        finally:
+            w.close()
+
+    def _victim_try_side(self, buf, anchor, normal, lidar):
         g = self.victim_goal(anchor, normal)
         self.publish_victim(anchor, normal, g, 'far')
         self.status(f"victim approaching ({g['x']:.2f}, {g['y']:.2f})")
+        empty = f'{self.LOST} (라이다: 상자 자리가 비었음)'
+        if lidar is not None and lidar.settle(1.0 + self.lidar_gone_time) == 'gone':      # 팔 내리는 사이 옮겨졌는지
+            return empty
         watch = self.side_watch(buf, g)
-        err = self.go(g, abort=watch)
+        err = self.go(g, abort=watch if lidar is None else lambda: lidar.gone or watch())
         if self.cancelled:
             return '취소됨'
+        if lidar is not None and lidar.gone:
+            self.cmd(0.0, 0.0)
+            return empty
         if err:
             self.cmd(0.0, 0.0)
             return f'{self.SIDE_FAIL} ({watch.why or err})'
@@ -1510,6 +1602,9 @@ class Mission(Node):
             err = self.victim_mid_check(buf, anchor, normal) or self.victim_advance(buf, anchor, normal, self.final_stop)
             if err:
                 return err
+            # 다 붙은 뒤: 헤드 카메라는 너무 가까워 못 봄 -> 라이다로 비었는지만
+            if lidar is not None and lidar.settle(0.5 + self.lidar_gone_time) == 'gone':
+                return empty
         self.status(f"victim aligned ({anchor[0]:.2f}, {anchor[1]:.2f})")
         return None
 

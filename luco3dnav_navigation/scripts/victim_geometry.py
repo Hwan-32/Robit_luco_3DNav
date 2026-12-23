@@ -302,3 +302,33 @@ def approach_blocker(obst_xy, anchor, normal, d_far, d_near, footprint):
     du = np.maximum.reduce([d_near + xmin - u, np.zeros_like(u), u - (d_far + xmax)])
     dv = np.maximum.reduce([ymin - v, np.zeros_like(v), v - ymax])
     return p[int(np.argmin(np.hypot(du, dv)))]
+
+
+def lidar_box_counts(xy, z, lidar_xy, lidar_z, box_xy, half=0.15, reach=0.45):
+    """라이다 한 장에서 상자 자리에 대한 증거 (맞은 점, 뚫고 지나간 빔, 앞에서 막힌 빔) 수.
+    xy (N, 2) map, z (N,) 바닥 위 높이, lidar_xy map, lidar_z 바닥 위. 상자 추정이 20 cm 쯤 어긋날 수 있어 reach 는 넉넉히"""
+    xy, z = np.asarray(xy, dtype=float), np.asarray(z, dtype=float)
+    o, b = np.asarray(lidar_xy, dtype=float), np.asarray(box_xy, dtype=float)
+    hits = int(((np.linalg.norm(xy - b, axis=1) < reach) & (z > 0.07) & (z < 0.6)).sum())
+    d = np.linalg.norm(b - o)
+    if d < 0.3:
+        return hits, 0, 0
+    u = (b - o) / d
+    rel = xy - o
+    along, side = rel @ u, rel @ np.array([-u[1], u[0]])
+    ok = along > 0.05
+    k = d / np.where(ok, along, 1.0)
+    at = lidar_z + (z - lidar_z) * k                # 이 빔이 상자 거리에서 지나는 높이
+    aim = ok & (np.abs(side * k) < half) & (at > 0.07) & (at < 0.22)      # 상자가 있었으면 맞았을 빔
+    return hits, int((aim & (along > d + reach)).sum()), int((aim & (along < d - reach)).sum())
+
+
+def lidar_box_state(counts, min_hits=5, min_pass=10):
+    """최근 몇 장의 lidar_box_counts 목록 -> 'here' (뭔가 있음, 상자인지는 모름) / 'empty' (빔이 그 자리를 뚫고 지나감 =
+    비었다는 직접 증거) / 'unknown' (앞이 가렸거나 빔이 모자람). 조금이라도 맞은 점이 있으면 empty 로 안 봄"""
+    if not counts:
+        return 'unknown'
+    h, p, b = (sum(c[i] for c in counts) for i in range(3))
+    if h >= min_hits:
+        return 'here'
+    return 'empty' if p >= min_pass and b < 0.3 * (p + b) and h <= 1 else 'unknown'
